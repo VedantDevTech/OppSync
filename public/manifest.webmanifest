@@ -1,0 +1,32 @@
+{
+  "name": "OppSync — AI Career & Productivity OS",
+  "short_name": "OppSync",
+  "description": "Discover verified internships, hackathons and events. Manage deadlines, build skills and create your professional portfolio with OppSync.",
+  "start_url": "/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#FFFFFF",
+  "theme_color": "#4F46E5",
+  "categories": ["productivity", "education", "business"],
+  "icons": [
+    {
+      "src": "/brand/oppsync-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

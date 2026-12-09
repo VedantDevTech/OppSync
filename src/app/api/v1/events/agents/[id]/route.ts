@@ -1,0 +1,120 @@
+import { NextResponse } from "next/server";
+import { AiError, toSafeAiError } from "@/lib/ai/errors";
+import { requireApiUser } from "@/lib/auth/api-auth";
+import { updateDiscoveryAgentSchema } from "@/lib/validation/internships";
+import { runAutonomousEventDiscovery } from "@/services/events/event-discovery.service";
+import type { DiscoveryAgentRecord } from "@/types/internships";
+
+export async function PATCH(
+  request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireApiUser();
+  if (!auth.ok) return auth.response;
+  const { id } = await context.params;
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  }
+
+  const parsed = updateDiscoveryAgentSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "Validation failed", details: parsed.error.flatten() },
+      { status: 400 }
+    );
+  }
+
+  const d = parsed.data;
+  if (d.action === "run_now") {
+    try {
+      const result = await runAutonomousEventDiscovery(
+        auth.supabase,
+        auth.user.id,
+        { agentId: id }
+      );
+      return NextResponse.json({ data: result });
+    } catch (err) {
+      const safe = err instanceof AiError ? err : toSafeAiError(err);
+      return NextResponse.json(
+        { error: safe.message, code: safe.code },
+        { status: safe.status }
+      );
+    }
+  }
+
+  if (d.action === "duplicate") {
+    const { data: orig } = await auth.supabase
+      .from("discovery_agents")
+      .select("*")
+      .eq("id", id)
+      .eq("user_id", auth.user.id)
+      .single();
+    if (!orig) return NextResponse.json({ error: "Agent not found." }, { status: 404 });
+    const o = orig as DiscoveryAgentRecord;
+    const { data: copy } = await auth.supabase
+      .from("discovery_agents")
+      .insert({
+        user_id: auth.user.id,
+        domain_type: "event",
+        name: `${o.name} (Copy)`,
+        natural_language_prompt: o.natural_language_prompt,
+        categories: o.categories,
+        search_keywords: o.search_keywords,
+        target_roles: o.target_roles,
+        target_companies: o.target_companies,
+        preferred_locations: o.preferred_locations,
+        excluded_keywords: o.excluded_keywords,
+        frequency: o.frequency,
+        preferred_time: o.preferred_time,
+        timezone: o.timezone,
+        status: "draft",
+      })
+      .select("*")
+      .single();
+    return NextResponse.json({ data: copy });
+  }
+
+  const patch: Record<string, unknown> = {};
+  if (d.action === "activate") {
+    patch.status = "active";
+    patch.next_run_at = new Date(Date.now() + 24 * 3600_000).toISOString();
+  } else if (d.action === "pause") {
+    patch.status = "paused";
+    patch.next_run_at = null;
+  }
+
+  const { data, error } = await auth.supabase
+    .from("discovery_agents")
+    .update(patch)
+    .eq("id", id)
+    .eq("user_id", auth.user.id)
+    .eq("domain_type", "event")
+    .select("*")
+    .single();
+
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  return NextResponse.json({ data });
+}
+
+export async function DELETE(
+  _request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireApiUser();
+  if (!auth.ok) return auth.response;
+  const { id } = await context.params;
+
+  const { error } = await auth.supabase
+    .from("discovery_agents")
+    .delete()
+    .eq("id", id)
+    .eq("user_id", auth.user.id)
+    .eq("domain_type", "event");
+
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  return NextResponse.json({ data: { deleted: true } });
+}

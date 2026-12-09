@@ -1,0 +1,224 @@
+# OppSync — Development Progress Tracker
+
+> **Current Phase:** Phase 8 Complete — Live Supabase & `@google/genai` Verified (`zskhlwgtiojufuxypqqd`, Migrations `202612050001`–`202612060004`, Cross-User RLS & Smart Import Verified; Google Search Grounding Quota & Phase 12.5/13 Workers/Scheduler Pending)  
+> **Last Updated:** 2026-12-06
+
+---
+
+## Phase 1 — Master Product Spec, Architecture, Design System & Planning
+- **Status:** `Completed`
+
+## Phase 2 — Project Setup, Landing Page, Auth, Onboarding, DB Foundation & App Shell
+- **Status:** `Completed`
+
+## Phase 3 — Dashboard, Important Opportunities & Opportunity Tracker
+- **Status:** `Completed`
+
+## Phase 4 — Smart Calendar, Priority Reminders & Daily Task Tracker
+- **Status:** `Completed`
+
+## Phase 5 — Central Gemini AI Integration, Smart Import & Opportunity Verification
+- **Status:** `Completed (Code, Security/SSRF/Zod/UI Unit Tests, Next.js Build & Protected Route Playwright Checks Verified; Live @google/genai API & Authenticated DB Flows Pending User Credentials)`
+- **Completed Deliverables:**
+  - [x] Installed official `@google/genai` SDK and configured server-side env defaults in [`.env.example`](./.env.example) (`GEMINI_API_KEY`, `GEMINI_MODEL=gemini-3.8-flash`, `GEMINI_FAST_MODEL=gemini-3.5-flash-lite`, `GEMINI_REASONING_MODEL=gemini-4-neon`, `GEMINI_SEARCH_MODEL=gemini-3.8-flash`, `AI_ENABLED`, `AI_DAILY_REQUEST_LIMIT`, `AI_MAX_CONCURRENT_REQUESTS`, `AI_REQUEST_TIMEOUT_MS`)
+  - [x] Created Supabase migration [`supabase/migrations/202612050004_phase5_ai_smart_import.sql`](./supabase/migrations/202612050004_phase5_ai_smart_import.sql) extending `opportunities` and creating 10 RLS-protected AI tables (`ai_user_preferences`, `ai_import_jobs`, `ai_import_items`, `ai_verification_reports`, `ai_verification_evidence`, `ai_source_snapshots`, `ai_source_changes`, `ai_usage_logs`, `ai_cache`, `ai_error_logs`) plus `claim_due_ai_import_jobs` RPC
+  - [x] Implemented central Gemini gateway (`src/lib/ai/gemini-client.ts`, `model-config.ts`, `capabilities.ts`, `validation.ts`, `rate-limiter.ts`, `usage-tracker.ts`, `cache.ts`, `security.ts`, `errors.ts`) and SSRF/redirect blocker (`src/lib/security/ssrf.ts`)
+  - [x] Implemented reusable prompt templates (`src/prompts/opportunity-prompts.ts`) and domain AI services under `src/services/ai/`: `url-analysis.service.ts`, `grounding.service.ts`, `document-analysis.service.ts`, `extraction.service.ts`, `verification.service.ts`, `personalization.service.ts`, `scheduling.service.ts`, `assistant.service.ts`, and 10-stage `smart-import.service.ts`
+  - [x] Built 6 REST API route files under `/api/v1/ai/*` (`smart-import`, `smart-import/[jobId]`, `smart-import/[jobId]/approve`, `opportunities/[id]/reanalyze`, `opportunities/[id]/assistant`, `usage`) and extended `/api/v1/opportunities` filter queries
+  - [x] Built **AI Intelligence & Smart Import Inbox** (`/ai-intelligence`), `SmartImportModal`, `SmartImportReviewPanel`, **Settings** AI Usage & Automation panel (`AiSettingsPanel`), Dashboard Quick Launcher & Verification/Eligibility Overview, Important Opportunities & Opportunity Tracker integrations, Topbar/CommandPalette shortcuts, and Opportunity Detail **Gemini Opportunity Assistant** + **Recheck Source** actions
+  - [x] Created [`GEMINI_SETUP.md`](./GEMINI_SETUP.md), [`SMART_IMPORT_ARCHITECTURE.md`](./SMART_IMPORT_ARCHITECTURE.md), [`OPPORTUNITY_VERIFICATION.md`](./OPPORTUNITY_VERIFICATION.md), [`AI_USAGE_AND_LIMITS.md`](./AI_USAGE_AND_LIMITS.md), and updated all Phase 1–4 docs
+- **Verification Results (Post-Final Code Edit):**
+  - `npm.cmd run typecheck`: Passed (`0` errors)
+  - `npm.cmd run lint`: Passed (`0` errors, `0` warnings)
+  - `npm.cmd test`: Passed (`17` test files, `56` tests — including SSRF blocking, prompt-injection fencing, capability matrix, Zod schema extraction, verification classification, multimodal upload limits, deterministic eligibility/skill matching, date-only reminder scheduling, and Phase 5 UI rendering)
+  - `npm.cmd run build`: Passed (`62` static/dynamic/API routes compiled cleanly)
+  - `npm.cmd run test:e2e`: Passed (`9` Playwright tests across Phase 2 landing/mobile/auth regression and Phase 3/4/5 protected route & API authorization checks)
+- **Blocked Until User Configures `.env.local`, External Keys & Runs Migrations:**
+  - Live `generateContent` responses against `@google/genai` (including real Google Search Grounding citations, URL Context retrieval, and Poster/PDF live extraction) require setting `GEMINI_API_KEY` in `.env.local`.
+  - Live authenticated browser walkthroughs & screenshots of `/ai-intelligence`, Smart Import Review, Opportunity Assistant, and Supabase persistence require `NEXT_PUBLIC_SUPABASE_URL` & `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` plus applying migrations `202612050001`–`202612050004`.
+
+---
+
+## Pre-Phase 6 Milestone — Docker Compatibility Architecture & Audit
+- **Status:** `Completed (Architecture & Phase 1–5 Codebase Audit Documented; Full Containerization Scheduled Post-Phase 12 / Pre-Phase 13)`
+- **Completed Deliverables:**
+  - [x] Audited existing Phase 1–5 source code for local disk coupling (`0` `node:fs` state writes), env configuration, process-local state, health checks, and worker separation
+  - [x] Documented mandatory container-ready constraints and future containerization changes (`output: "standalone"`, `/api/ready`, DB-backed concurrency tracking, worker entrypoints, `Dockerfile` & `docker-compose.yml` post-Phase 12) in `PROJECT_SPEC.md`, `ARCHITECTURE.md`, `IMPLEMENTATION_PLAN.md`, `SECURITY.md`, and `PROGRESS.md`
+
+---
+
+## Phase 6 — Autonomous AI Internship Tracker & Dynamic Career Source Manager
+- **Status:** `Completed (Code, Security/SSRF/Adapter/Publication-Gate/Scoring/UI Unit Tests, Next.js Build & Protected Route Playwright Checks Verified; Live Gemini Search Discovery, Authenticated DB Persistence & Unattended Cloud Scheduler Pending User Credentials & Deployment)`
+- **Completed Deliverables:**
+  - [x] Created Supabase migration [`supabase/migrations/202612060001_phase6_internships_discovery.sql`](./supabase/migrations/202612060001_phase6_internships_discovery.sql) extending `applications`, adding 13 RLS-protected tables (`discovery_sources`, `source_configuration_versions`, `source_scan_runs`, `discovery_agents`, `discovery_results`, `discovery_result_sources`, `discovery_change_history`, `discovery_feedback`, `discovery_reports`, `followed_organizations`, `internship_search_preferences`, `application_referrals`, `discovery_jobs`), and adding atomic `public.claim_due_discovery_jobs(p_limit, p_lease_seconds)` RPC (`FOR UPDATE SKIP LOCKED`)
+  - [x] Implemented stateless, Docker-compatible discovery engine under `src/services/discovery/`: `adapters.service.ts` (`greenhouse_public_api`, `lever_public_api`, `rss_atom_feed`, `jobposting_jsonld`, `university_portal`, `workday_portal`, `ats_limited_portal`, `generic_html_jsonld`), `source-manager.service.ts` (dynamic runtime source creation, Gemini filter extraction, baseline/incremental scans, change tracking, repair & version rollback, strict `determinePublicationGate`, weighted `computeExplainableInternshipRelevance`), `autonomous-discovery.service.ts` (`buildProfileSearchQueries`, `parseNaturalLanguageSearchAgent`, `runAutonomousInternshipDiscovery`), and `discovery-worker.service.ts` (`enqueueDiscoveryJob`, `processClaimedDiscoveryJobs`)
+  - [x] Implemented `src/services/internships/internship.service.ts` (workspace data bundle, on-demand Daily Internship Report, canonical promotion into `opportunities`, Calendar/Reminder/Task triggers, Gemini preparation plans, and referral outreach drafts) and 9 REST API route handlers under `src/app/api/v1/internships/*`
+  - [x] Built `/internships` (`InternshipTrackerClient.tsx`, `AddCareerSourceModal.tsx`, `CreateSearchAgentModal.tsx`, `InternshipResultDrawer.tsx`) across all 8 subsections while preserving the 12-item sidebar and enterprise light theme; integrated Internship Discovery & Career Sources into `/dashboard` (`DashboardClient.tsx`, `dashboard.service.ts`) and `CommandPalette.tsx`
+  - [x] Created [`INTERNSHIP_TRACKER.md`](./INTERNSHIP_TRACKER.md), [`DYNAMIC_SOURCE_MANAGER.md`](./DYNAMIC_SOURCE_MANAGER.md), [`SOURCE_ADAPTER_ARCHITECTURE.md`](./SOURCE_ADAPTER_ARCHITECTURE.md), [`AI_DISCOVERY_ENGINE.md`](./AI_DISCOVERY_ENGINE.md), [`AI_SEARCH_AGENTS.md`](./AI_SEARCH_AGENTS.md), [`DISCOVERY_WORKER.md`](./DISCOVERY_WORKER.md), [`INTERNSHIP_VERIFICATION.md`](./INTERNSHIP_VERIFICATION.md), and updated all Phase 1–5 project docs
+- **Verification Results (Post-Final Code Edit):**
+  - `npm.cmd run typecheck`: Passed (`0` errors)
+  - `npm.cmd run lint`: Passed (`0` errors, `0` warnings)
+  - `npm.cmd test`: Passed (`20` test files, `71` tests — covering adapter detection, JSON-LD/RSS parsing, `determinePublicationGate` verified-vs-review separation, `computeExplainableInternshipRelevance`, SSRF validation, Zod validation, profile query builder, `InternshipTrackerClient` sections, and `AddCareerSourceModal`)
+  - `npm.cmd run build`: Passed (`68` static/dynamic/API routes compiled cleanly)
+  - `npm.cmd run test:e2e`: Passed (`11` Playwright tests covering Phase 2 landing/mobile/auth regression plus Phase 3, 4, 5, and 6 `/internships` + `/api/v1/internships/*` authorization checks)
+- **Blocked Until User Configures `.env.local`, Applies Migrations & Runs Cloud Scheduler:**
+  - Live `@google/genai` Search Grounding internship discovery, career source Test Scans against external live sites with database persistence, and referral draft generation require `GEMINI_API_KEY`, `NEXT_PUBLIC_SUPABASE_URL`, and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` in `.env.local` plus applying migration `202612060001_phase6_internships_discovery.sql`.
+  - Unattended scheduled source monitoring and agent sweeps require invoking a cloud scheduler/worker loop against `claim_due_discovery_jobs`.
+
+---
+
+## Phase 7 — Autonomous AI Hackathon Tracker & Flagship Competition Discovery
+- **Status:** `Completed (Code, SSRF/Adapter/Event-JSONLD/Relevance/Skill-Gap/Feasibility/UI Unit Tests, Next.js Build & Protected Route Playwright Checks Verified; Live Gemini Discovery, Authenticated DB Flows, Phase 6 & Phase 7 Live Migrations & Unattended Cloud Scheduler Pending User Credentials & Deployment)`
+- **Completed Deliverables:**
+  - [x] Created Supabase migration [`supabase/migrations/202612060002_phase7_hackathons_flagships.sql`](./supabase/migrations/202612060002_phase7_hackathons_flagships.sql) extending `discovery_jobs` and `followed_organizations`, and adding 11 RLS-protected tables (`hackathon_preferences`, `flagship_competitions`, `competition_editions`, `hackathon_problem_statements`, `hackathon_participations`, `hackathon_participation_history`, `hackathon_teams`, `hackathon_team_members`, `hackathon_rounds`, `hackathon_submissions`, `hackathon_ideas`)
+  - [x] Reused & extended Phase 6 shared infrastructure cleanly (`discovery_*` tables with `domain_type = 'hackathon'`): extended [`adapters.service.ts`](./src/services/discovery/adapters.service.ts) (`devpost_public`, `devfolio_limited_portal`, `unstop_limited_portal`, `hack2skill_portal`, `hackerearth_challenges`, `mlh_events_portal`, `hackerrank_contests`, `extractJsonLdEvents`, `isHackathonCandidateTitle`), [`source-manager.service.ts`](./src/services/discovery/source-manager.service.ts) (`computeExplainableHackathonRelevance`, canonical deadline-extension sync), and [`discovery-worker.service.ts`](./src/services/discovery/discovery-worker.service.ts)
+  - [x] Implemented [`hackathon-discovery.service.ts`](./src/services/hackathons/hackathon-discovery.service.ts) (`buildHackathonSearchQueries`, `parseHackathonSearchAgent`, `runAutonomousHackathonDiscovery`, `checkFlagshipCompetitionUpdates`), [`hackathon-intelligence.service.ts`](./src/services/hackathons/hackathon-intelligence.service.ts) (`extractProblemStatementsFromInput`, `analyzeProblemStatementWithGemini`, `generateHackathonIdeationWithGemini`, `generateHackathonPrepPlanWithGemini`, deterministic `analyzeTeamSkillGap`, `assessParticipationFeasibility`, `generateHackathonDailyReport`), and [`hackathon-workspace.service.ts`](./src/services/hackathons/hackathon-workspace.service.ts) (`getOrCreateHackathonPreferences`, `getHackathonWorkspaceBundle`, `promoteHackathonResultToCanonicalOpportunity`, `applyHackathonParticipationAction`)
+  - [x] Added 11 REST API route files under `/api/v1/hackathons/*`, activated `/hackathons` ([`HackathonTrackerClient.tsx`](./src/components/hackathons/HackathonTrackerClient.tsx), [`AddHackathonSourceModal.tsx`](./src/components/hackathons/AddHackathonSourceModal.tsx), [`AddFlagshipModal.tsx`](./src/components/hackathons/AddFlagshipModal.tsx), [`CreateHackathonAgentModal.tsx`](./src/components/hackathons/CreateHackathonAgentModal.tsx), [`HackathonResultDrawer.tsx`](./src/components/hackathons/HackathonResultDrawer.tsx)) across all 12 tabs, and integrated Hackathon intelligence & shortcuts into Dashboard and `CommandPalette`
+  - [x] Created [`HACKATHON_TRACKER.md`](./HACKATHON_TRACKER.md), [`FLAGSHIP_COMPETITION_MONITORING.md`](./FLAGSHIP_COMPETITION_MONITORING.md), [`HACKATHON_SOURCE_ADAPTERS.md`](./HACKATHON_SOURCE_ADAPTERS.md), [`HACKATHON_VERIFICATION.md`](./HACKATHON_VERIFICATION.md), [`HACKATHON_PREPARATION_WORKSPACE.md`](./HACKATHON_PREPARATION_WORKSPACE.md), [`HACKATHON_PARTICIPATION_TRACKER.md`](./HACKATHON_PARTICIPATION_TRACKER.md), and updated Phase 1–6 docs
+- **Verification Results (Post-Final Code Edit):**
+  - `npm.cmd run typecheck`: Passed (`0` errors)
+  - `npm.cmd run lint`: Passed (`0` errors, `0` warnings)
+  - `npm.cmd test`: Passed (`23` test files, `84` tests — including Phase 7 adapter detection, Event JSON-LD extraction, transparent relevance weights, deterministic team skill-gap & feasibility logic, configured location query builder, UI rendering, and all Phase 2–6 suites)
+  - `npm.cmd run build`: Passed (`74` static/dynamic/API routes compiled cleanly)
+  - `npm.cmd run test:e2e`: Passed (`13` Playwright tests covering Phase 2 landing/mobile/auth regression plus Phase 3, 4, 5, 6, and 7 `/hackathons` + `/api/v1/hackathons/*` authorization guards)
+- **Blocked Until User Configures `.env.local`, Applies Migrations & Runs Cloud Scheduler:**
+  - Phase 6 live Supabase/Gemini execution and Phase 7 live Search Grounding hackathon discovery, live Test Scans, Flagship edition live polling, Problem Statement Gemini analysis, and authenticated browser UI screenshots remain blocked until `.env.local` keys (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `GEMINI_API_KEY`) are provided and migrations (`202612050001`–`202612060003`) are applied.
+  - Unattended recurring hackathon & flagship checks require activating a cloud scheduler/worker loop against `public.claim_due_discovery_jobs`.
+
+---
+
+## Phase 8 — Autonomous AI Event Tracker, Technology Event Intelligence & Location-Based Discovery
+- **Status:** `Completed (Code, Adapter/ICS/Haversine-Distance/Conflict-Detection/Relevance/Location-Query/UI Unit Tests, Next.js Build & Protected Route Playwright Checks Verified; Live Gemini Search Discovery, Authenticated DB Persistence, Migrations 202612050001–202612060003 & Unattended Cloud Scheduler Pending User Credentials & Deployment)`
+- **Completed Deliverables:**
+  - [x] Created Supabase migration [`supabase/migrations/202612060003_phase8_events_intelligence.sql`](./supabase/migrations/202612060003_phase8_events_intelligence.sql) extending shared `discovery_jobs`, `followed_organizations.entity_kind` (`'community'`), `flagship_competitions` (`series_domain = 'event'`), and `discovery_results.publication_gate` (`approval_required`, `waitlist`, `completed`, `cancelled`), plus creating 7 RLS-protected tables (`event_preferences`, `event_sessions`, `event_participations`, `event_participation_history`, `event_learning_journals`, `event_resources`, `event_benefits`)
+  - [x] Reused & extended Phase 6/7 infrastructure cleanly (`domain_type = 'event'`): extended [`adapters.service.ts`](./src/services/discovery/adapters.service.ts) (`meetup_limited_portal`, `luma_public`, `eventbrite_portal`, `townscript_portal`, `gdg_community_portal`, `aws_community_events`, `microsoft_events_portal`, `ics_calendar_feed`, `parseIcsFeedListings`, `isEventCandidateTitle`), [`source-manager.service.ts`](./src/services/discovery/source-manager.service.ts) (`computeExplainableEventRelevance`), and [`discovery-worker.service.ts`](./src/services/discovery/discovery-worker.service.ts)
+  - [x] Implemented [`event-discovery.service.ts`](./src/services/events/event-discovery.service.ts) (`buildEventSearchQueries`, `parseEventSearchAgent`, `runAutonomousEventDiscovery`, `checkFlagshipEventSeriesUpdates`), [`event-intelligence.service.ts`](./src/services/events/event-intelligence.service.ts) (`computeStraightLineDistanceKm`, `assessEventCalendarConflictStatus`, `recommendPersonalizedAgendaWithGemini`, `generateEventPrepPlanWithGemini`, `generateNetworkingPrepWithGemini`, `summarizeEventLearningJournalWithGemini`, `generatePostEventFollowupWithGemini`, `generateEventDailyReport`), and [`event-workspace.service.ts`](./src/services/events/event-workspace.service.ts)
+  - [x] Added 11 REST routes under `/api/v1/events/*`, built `/events` ([`EventTrackerClient.tsx`](./src/components/events/EventTrackerClient.tsx), [`AddEventSourceModal.tsx`](./src/components/events/AddEventSourceModal.tsx), [`AddFlagshipEventModal.tsx`](./src/components/events/AddFlagshipEventModal.tsx), [`CreateEventAgentModal.tsx`](./src/components/events/CreateEventAgentModal.tsx), [`EventResultDrawer.tsx`](./src/components/events/EventResultDrawer.tsx)) across all 13 tabs while keeping 12 primary sidebar items, and integrated Event intelligence & shortcuts into Dashboard and `CommandPalette`
+  - [x] Created [`EVENT_TRACKER.md`](./EVENT_TRACKER.md), [`EVENT_SOURCE_ADAPTERS.md`](./EVENT_SOURCE_ADAPTERS.md), [`LOCATION_BASED_DISCOVERY.md`](./LOCATION_BASED_DISCOVERY.md), [`FLAGSHIP_EVENT_MONITORING.md`](./FLAGSHIP_EVENT_MONITORING.md), [`EVENT_VERIFICATION.md`](./EVENT_VERIFICATION.md), [`EVENT_AGENDA_AND_PREPARATION.md`](./EVENT_AGENDA_AND_PREPARATION.md), [`EVENT_ATTENDANCE_TRACKER.md`](./EVENT_ATTENDANCE_TRACKER.md), and updated Phase 1–7 docs
+- **Verification Results (Post-Final Code Edit):**
+  - `npm.cmd run typecheck`: Passed (`0` errors)
+  - `npm.cmd run lint`: Passed (`0` errors, `0` warnings)
+  - `npm.cmd test`: Passed (`26` test files, `97` tests — including Phase 8 event platform detection, `.ics` parsing, Haversine straight-line distance, Calendar overlap detection, transparent relevance scoring, configurable location query builder, React UI rendering, and Phases 2–7 suites)
+  - `npm.cmd run build`: Passed (`80` static/dynamic/API routes compiled cleanly)
+  - `npm.cmd run test:e2e`: Passed (`15` Playwright tests in `17.5s` covering Phase 2 landing/mobile/auth regression plus Phase 3–8 protected route & API authorization checks)
+- **Blocked Until User Configures `.env.local`, Applies Migrations & Runs Cloud Scheduler:**
+  - *(Unblocked on 2026-12-06)* Live Supabase project (`zskhlwgtiojufuxypqqd`, Tokyo `ap-northeast-1`), `SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_API_KEY`, migrations `202612050001`–`202612060004`, Google OAuth login, cross-user RLS & storage isolation, multi-module authenticated CRUD, and live `@google/genai` Smart Import extraction/scheduling verified.
+  - **Still Pending:** Live `googleSearch` grounding (`429 RESOURCE_EXHAUSTED` quota on current API key tier), Google Calendar OAuth integration (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`), external SMTP/VAPID transport credentials, and Phase 12.5 Docker / Phase 13 unattended cloud scheduler deployment.
+
+---
+
+## Live Supabase & Gemini Integration Milestone (Pre-Phase 9 Verification)
+- **Status:** `Verified & Ready for Phase 9 (Cloud Scheduler, Search Grounding Quota & External Notification Transports Remaining)`
+- **Completed Deliverables:**
+  - [x] Configured gitignored [`.env.local`](./.env.local) with live Supabase URL, publishable key, `SUPABASE_SERVICE_ROLE_KEY` (`service_role` JWT), `GEMINI_API_KEY`, and active Gemini model tiers (`gemini-2.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.8-flash`); updated [`.env.example`](./.env.example) placeholder defaults
+  - [x] Added [`src/lib/supabase/admin.ts`](./src/lib/supabase/admin.ts) encapsulating server-only privileged client access (`SUPABASE_SERVICE_ROLE_KEY` and newer `sb_secret_...` support) strictly for admin/worker operations
+  - [x] Audited existing Google-authenticated account read-only (`1` user, `providers: ["google"]`, `onboarding_completed: true`, `onboarding_step: 9`, career interests `6`, skills `3`, preferred opportunities `3`, learning goals `6`, `dashboard_preferences`, `18` default categories, Google CDN avatar) without altering personal records
+  - [x] Hardened all `DELETE` API route handlers (`/api/v1/opportunities/[id]`, `/calendar/[id]`, `/reminders/[id]`, `/tasks/[id]`, and `/internships|hackathons|events/sources/[id]`) to verify row ownership via `.select("id")` and return `404` on non-owned IDs; verified `0` cross-user leaks across database tables, API endpoints, private storage bucket `opportunity-attachments`, and `claim_due_*` worker RPC locks
+  - [x] Verified live `@google/genai` (`ai.models.list()` + `gemini-2.5-flash` plain & `urlContext` + `gemini-3.5-flash-lite`), added `simplifyJsonSchemaForGemini()` + exponential backoff + balanced fallback in [`src/lib/ai/gemini-client.ts`](./src/lib/ai/gemini-client.ts) (resolving `400 INVALID_ARGUMENT` high-cardinality schema error), added deadline-override reminder creation in [`src/services/ai/smart-import.service.ts`](./src/services/ai/smart-import.service.ts), and verified live Smart Import + `save_and_schedule` (`calendarEvents: 1, reminders: 1, tasks: 1`) + duplicate detection
+  - [x] Verified accessibility of 12 official Internship/Hackathon/Event portals (`HTTP 200`, JSON-LD on Google Careers/Meetup/Luma/AWS; honest SPA limits on Microsoft/Amazon/Unstop/Hack2skill/Devfolio/Imagine Cup/GDG/Microsoft Events) and removed outdated Phase 4/5 UI placeholder notices
+  - [x] Cleaned up all temporary test users & records (`CLEANUP_COMPLETE_REMAINING_AUTH_USERS: 1`) and updated [`SUPABASE_SETUP.md`](./SUPABASE_SETUP.md), [`GEMINI_SETUP.md`](./GEMINI_SETUP.md), [`AI_INTEGRATION.md`](./AI_INTEGRATION.md), [`SECURITY.md`](./SECURITY.md), and [`README.md`](./README.md)
+- **Post-Edit Verification Results:**
+  - `npm.cmd run typecheck`: Passed (`0` errors)
+  - `npm.cmd run lint`: Passed (`0` errors, `0` warnings)
+  - `npm.cmd test`: Passed (`27` test files, `102` tests)
+  - `npm.cmd run build`: Passed (`80` routes compiled cleanly)
+  - `npm.cmd run test:e2e`: Passed (`15` Playwright tests in `29.7s` against live server on `http://localhost:3000`)
+  - Live Two-User Cross-User RLS & Storage Isolation Verification: Passed (`0` leaks, `1` Google user preserved after cleanup)
+- **Remaining Blockers / Optional Configuration:**
+  - Google Search Grounding (`googleSearch` tool) and `gemini-4-neon` returned HTTP `429 RESOURCE_EXHAUSTED` quota on the current API key tier (`AI_QUOTA_EXCEEDED`, handled gracefully with fallback extraction)
+  - Optional external credentials remain unset until needed: `NOTIFICATION_DISPATCH_SECRET`, `DISCOVERY_WORKER_SECRET`, `SMTP_*`, `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` (Google Calendar OAuth)
+  - Docker containerization (`Phase 12.5`) and unattended cloud workers/scheduler (`Phase 13`) remain intentionally deferred as scheduled
+
+---
+
+## Free-Tier Hybrid Gemini Architecture & Quota Optimization Milestone (Post-Phase 8 Hardening)
+- **Status:** `Implemented & Verified Live (Ready for Phase 9 Authorization)`
+- **Completed Deliverables:**
+  - [x] Applied Supabase migration [`supabase/migrations/202612060005_hybrid_ai_quota_and_settings.sql`](./supabase/migrations/202612060005_hybrid_ai_quota_and_settings.sql) extending `ai_user_preferences` (`primary_model_id`, `secondary_model_id`, `reasoning_model_id`, `search_model_id`, `search_daily_budget`), `ai_usage_logs` (`search_module`, `idx_ai_usage_logs_user_model_date`), `discovery_sources` (`last_content_fingerprint`), `source_scan_runs` (`skipped_unchanged`), and `discovery_jobs` (`status = 'paused'`)
+  - [x] Implemented hybrid quota-aware model router in [`src/lib/ai/model-config.ts`](./src/lib/ai/model-config.ts), [`src/lib/ai/capabilities.ts`](./src/lib/ai/capabilities.ts), [`src/lib/ai/quota-manager.ts`](./src/lib/ai/quota-manager.ts), [`src/lib/ai/errors.ts`](./src/lib/ai/errors.ts), and [`src/lib/ai/gemini-client.ts`](./src/lib/ai/gemini-client.ts):
+    - Primary: `gemini-3.5-flash-lite` (`15 RPM`, `250K TPM`, `500 RPD`) — verified live (`OK`)
+    - Secondary: `gemini-3.1-flash-lite` (`15 RPM`, `250K TPM`, `500 RPD`) — verified live (`OK`)
+    - Reasoning: `gemini-4-hydrogen` (`5 RPM`, `250K TPM`, `20 RPD` — verified live `OK`) with fallback `gemini-3.8-flash` (`503 UNAVAILABLE` during live load test) -> primary
+    - Search Candidate: `gemini-2.5-flash-lite` (`10 RPM`, `250K TPM`, `20 RPD` hard model cap alongside `20/day` shared search allocation) — live probe returned `404 NOT_FOUND` (deprecated for new users on this key) and `gemini-2.5-flash` returned `429 RESOURCE_EXHAUSTED` (`SEARCH_GROUNDING_UNAVAILABLE`)
+    - Blocked zero-quota models (`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-argon`); Map Grounding disabled on free tier
+  - [x] Separated Stage 1 (Search Grounding OR active official source retrieval + URL dedupe + SSRF-safe HTML/JSON-LD/ATS fetch) from Stage 2 (`gemini-3.5-flash-lite` structured JSON extraction/analysis) across [`src/services/discovery/hybrid-discovery.service.ts`](./src/services/discovery/hybrid-discovery.service.ts), [`src/services/ai/grounding.service.ts`](./src/services/ai/grounding.service.ts), [`autonomous-discovery.service.ts`](./src/services/discovery/autonomous-discovery.service.ts), [`hackathon-discovery.service.ts`](./src/services/hackathons/hackathon-discovery.service.ts), and [`event-discovery.service.ts`](./src/services/events/event-discovery.service.ts)
+  - [x] Added SHA-256 content-hash source skip (`last_content_fingerprint` / `skipped_unchanged`), 24h source config caching, in-flight request deduplication (`runWithRequestDedupe`), reserved manual search capacity (`2` of `20/day`), and clean `paused` quota worker states ([`source-manager.service.ts`](./src/services/discovery/source-manager.service.ts), [`discovery-worker.service.ts`](./src/services/discovery/discovery-worker.service.ts))
+  - [x] Upgraded Settings AI Panel ([`AiSettingsPanel.tsx`](./src/components/settings/AiSettingsPanel.tsx)), [`/api/v1/ai/usage`](./src/app/api/v1/ai/usage/route.ts), and [`/api/v1/ai/diagnostics`](./src/app/api/v1/ai/diagnostics/route.ts) with live Test Model Connection, Test Search Grounding, per-model quota telemetry, shared search budget allocation, local-vs-provider quota disclosure, zero-quota block (`400`), and recent errors
+  - [x] Updated [`PROJECT_SPEC.md`](./PROJECT_SPEC.md), [`ARCHITECTURE.md`](./ARCHITECTURE.md), [`AI_INTEGRATION.md`](./AI_INTEGRATION.md), [`GEMINI_SETUP.md`](./GEMINI_SETUP.md), and [`AI_USAGE_AND_LIMITS.md`](./AI_USAGE_AND_LIMITS.md)
+- **Verification Results (Post-Final Code Edit):**
+  - `npm.cmd run typecheck`: Passed (`0` errors)
+  - `npm.cmd run lint`: Passed (`0` errors, `0` warnings)
+  - `npm.cmd test`: Passed (`28` test files, `108` unit & UI tests including `quota-router.test.ts` and `ai-config-capabilities.test.ts`)
+  - `npm.cmd run build`: Passed (`81` routes compiled cleanly)
+  - `npm.cmd run test:e2e`: Passed (`15` Playwright E2E tests in `48.7s`)
+  - Minimal Live Verification (`verify_hybrid_ai_live.mjs` with temp test user cleaned up cleanly -> `CLEANUP_REMAINING_USERS: 1`):
+    - Confirmed `GET /api/v1/ai/usage` hybrid config & `20/day` search budget (`5/3/3/3/4/2`), `PATCH` zero-quota `gemini-4-neon` rejection (`400`)
+    - `POST /api/v1/ai/diagnostics` (`test_model`): `200 OK` on `gemini-3.5-flash-lite` (`189` tokens, `2,550ms`)
+    - `POST /api/v1/ai/diagnostics` (`test_grounding`): honest `SEARCH_GROUNDING_UNAVAILABLE` (`gemini-2.5-flash-lite` `404` / `gemini-2.5-flash` `429`)
+    - Live Smart Import (`https://summerofcode.withgoogle.com/`): `201` on `gemini-3.5-flash-lite` (`1,927` tokens), approved/scheduled, duplicate check matched (`org_title_match`)
+    - Greenhouse Stripe scan 1 (`skippedUnchanged: false`) -> scan 2 (`skippedUnchanged: true`, `0` Gemini spend); `POST /api/v1/internships/discover`: `200` `official_sources_fallback` with honest `limitationNote`
+
+---
+
+## Phase 9 — YouTube & Public Social Media Discovery Integrations
+- **Status:** `Completed & Live-Verified (YouTube Data API Key Optional with Public Atom/oEmbed Pre-Filter Active; Unattended Cloud Scheduler & Live Multimodal Video RPD Consumption Optional/Pending)`
+- **Completed Deliverables:**
+  - [x] Created & pushed Supabase migration [`supabase/migrations/202612090001_phase9_social_youtube_discovery.sql`](./supabase/migrations/202612090001_phase9_social_youtube_discovery.sql) extending `discovery_jobs` with Phase 9 job types, `followed_organizations.entity_kind` (`'youtube_channel'`, `'social_creator'`), `discovery_results` social attribution columns, and adding 3 RLS-protected tables (`social_monitoring_preferences`, `youtube_channels`, `youtube_videos_processed`) with explicit least-privilege grants
+  - [x] Extended [`gemini-client.ts`](./src/lib/ai/gemini-client.ts) (`fileData` multimodal support), [`quota-manager.ts`](./src/lib/ai/quota-manager.ts) (`videoInput` routing across `gemini-4-hydrogen` / `gemini-3.8-flash` fallback `gemini-3.5-flash-lite`), [`adapters.service.ts`](./src/services/discovery/adapters.service.ts) (`youtube_public_feed`, `telegram_public_channel`, ethical `linkedin_limited_portal` / `instagram_limited_portal` / `x_limited_portal`, `isSocialOpportunityCandidateTitle`), and [`discovery-worker.service.ts`](./src/services/discovery/discovery-worker.service.ts)
+  - [x] Built [`youtube.service.ts`](./src/services/social/youtube.service.ts) (YouTube Data API v3 + public Atom XML/oEmbed fallback, deterministic metadata pre-filtering prior to Gemini calls, multi-opportunity roundup & timestamp extraction) and [`social-discovery.service.ts`](./src/services/social/social-discovery.service.ts) (mandatory official cross-verification separating official-corroborated items from social-only signals in `review_queue`)
+  - [x] Added 8 REST endpoints under `/api/v1/social/*` (`route.ts`, `import`, `discover`, `sources`, `sources/[id]`, `results/[id]`, `youtube/channels`, `youtube/channels/[id]`), built reusable [`SocialDiscoveryWorkspace.tsx`](./src/components/social/SocialDiscoveryWorkspace.tsx) inside `/internships?section=social-discovery`, `/hackathons?section=social-discovery`, `/events?section=social-discovery`, and `/ai-intelligence` (preserving 12 primary sidebar items)
+  - [x] Created [`YOUTUBE_SOCIAL_DISCOVERY.md`](./YOUTUBE_SOCIAL_DISCOVERY.md) and updated [`PROJECT_SPEC.md`](./PROJECT_SPEC.md), [`ARCHITECTURE.md`](./ARCHITECTURE.md), [`DATABASE_SCHEMA.md`](./DATABASE_SCHEMA.md), [`README.md`](./README.md), and [`SETUP.md`](./SETUP.md)
+- **Verification Results (Post-Final Code Edit):**
+  - `npm.cmd run typecheck`: Passed (`0` errors)
+  - `npm.cmd run lint`: Passed (`0` errors, `0` warnings)
+  - `npm.cmd test`: Passed (`29` test files, `113` unit & UI tests including `social-youtube.test.tsx`)
+  - `npm.cmd run test:e2e`: Passed (`16` Playwright tests in `16.7s` covering Phases 2–9 including `phase9.spec.ts`)
+  - Live Supabase Cross-User RLS & Social Discovery Verification (`verify_phase9_live.mjs` — temp users deleted cleanly -> `CLEANUP_REMAINING_USERS: 1`):
+    - Verified `@GoogleDevelopers` YouTube channel resolution (`UC_x5XG1OV2P6uZZ5FSM9Ttw` + public Atom RSS feed without `YOUTUBE_API_KEY`)
+    - Verified ethical LinkedIn non-scraping gate (`limited_access_paste_required`)
+    - Verified Telegram announcement extraction + official cross-verification (`https://summerofcode.withgoogle.com/` -> `verified_open` / `officially_verified`) and canonical promotion to `opportunities` (`discovery_method = 'social'`)
+    - Verified zero cross-user leakage across `social_monitoring_preferences`, `youtube_channels`, and `discovery_results` (`404` enforced on unauthorized access)
+- **Pending Optional Credentials & Later Phases:**
+  - Setting optional server-only `YOUTUBE_API_KEY` unlocks YouTube Data API v3 `channels`/`playlistItems`/`videos` endpoints; until set, public YouTube Atom XML + oEmbed metadata pre-filtering remains active cleanly.
+  - Phase 10–12 modules, Phase 12.5 Docker packaging, and Phase 13 unattended cloud scheduling remain cleanly scoped ahead.
+
+---
+
+## Phase 8.5 — Multi-API Intelligence, Search Infrastructure & Capability-Based Intelligent Routing (Supplementary Milestone)
+- **Main Phases Completed (per 14-Phase Roadmap):** `8/14 (57.14%)` · **Next Main Phase:** `Phase 9` *(Note: pre-Phase 9 social scaffolding from `202612090001` also exists cleanly on disk without interfering with Phase 8.5)*
+- **Phase 8.5 Status:** `Partially Completed` *(Multi-API architecture, Supabase migration `202612090002`, Python Scrapy crawler project, API Control Center UI, and live verification for Gemini, Groq, Exa, Serper, Firecrawl completed; Tavily `401 API_KEY_INVALID` awaits a valid `tvly-...` key and Zyte Scrapy Cloud awaits key rotation & deployment approval)*
+- **Completed Deliverables:**
+  - [x] Applied Supabase migration [`supabase/migrations/202612090002_phase85_multi_api_intelligence.sql`](./supabase/migrations/202612090002_phase85_multi_api_intelligence.sql) adding 15 tables (`provider_capabilities`, `provider_quota_definitions`, `provider_configurations`, `provider_quota_counters`, `provider_usage_records`, `provider_health_checks`, `provider_error_logs`, `provider_routing_logs`, `provider_benchmarks`, `search_cache`, `extraction_cache`, `crawl_jobs`, `crawl_results`, `discovery_runs`, `intelligence_jobs`), extending `discovery_jobs`, and adding `increment_provider_quota_counter` + `claim_due_intelligence_jobs` RPCs with strict per-user RLS
+  - [x] Built centralized `src/lib/intelligence/*` layer: Zod-validated env config (`env-config.ts`), HTTP error normalizer & secret redactor (`normalize-error.ts`), 7 normalized adapters (`gemini`, `groq`, `tavily`, `exa`, `serper`, `firecrawl`, `scrapy_cloud`), `universal-quota.ts` (`70/85/95/100%` thresholds, cooldown clearing on recovery, & `60/day` external search budget `25/15/15/5`), `multi-cache.ts` (`search_cache` + `extraction_cache`), deterministic `cheerio-extractor.ts`, and `router.service.ts` integrated into `hybrid-discovery.service.ts` for P0 Internship/Hackathon/Event trackers
+  - [x] Created complete Python Scrapy project [`crawler/`](./crawler) targeting Scrapy Cloud Project `888116` (`scrapy.cfg`, `scrapinghub.yml`, `SsrfGuardMiddleware`, `NormalizeAndFingerprintPipeline`, dynamic spiders `career_spider`, `hackathon_spider`, `event_spider`, `generic_source_spider`) with passing `unittest` suite, plus [`SCRAPY_CLOUD_SETUP.md`](./SCRAPY_CLOUD_SETUP.md) documenting `crawler/` subdirectory GitHub deployment strategies (`scrapy-cloud-deploy` subtree branch or GitHub Actions CI)
+  - [x] Added `/api/v1/intelligence/{providers,providers/[provider],diagnostics,benchmark,crawler}` REST APIs and activated [`ApiControlCenter.tsx`](./src/components/settings/ApiControlCenter.tsx) inside `/settings`
+  - [x] Hardened [`.gitignore`](./.gitignore) (excluding `.env.*` except `.env.example`, `.shub.yml`, `.scrapy/`, Python caches, keys/certs, `.vercel/`), completed workspace secret scan (`0` live credentials exposed), and prepared clean local Git staging on branch `main` for private repo `https://github.com/VedantDev-Tech/OppSync`
+  - [x] Created/updated docs (`MULTI_API_ARCHITECTURE.md`, `API_PROVIDER_SETUP.md`, `PROVIDER_ROUTING.md`, `API_QUOTA_MANAGEMENT.md`, `SCRAPY_CLOUD_SETUP.md`, `CRAWLER_ARCHITECTURE.md`, `PROVIDER_BENCHMARKS.md`, `API_SECURITY.md`, `AI_USAGE_AND_LIMITS.md`, `ARCHITECTURE.md`, `DATABASE_SCHEMA.md`, `IMPLEMENTATION_PLAN.md`, `PROGRESS.md`, `README.md`, `.env.example`)
+- **Verification Results:**
+  - `npm.cmd run typecheck`: Passed (`0` errors)
+  - `npm.cmd run lint`: Passed (`0` errors, `0` warnings)
+  - `npm.cmd test`: Passed (`30` files, `119` unit/UI tests including `multi-api-phase85.test.tsx`)
+  - `python -m unittest discover -s crawler/tests -v`: Passed (`4/4` crawler security/pipeline/config tests)
+  - `npm.cmd run build`: Passed (`90` routes compiled cleanly)
+  - `npm.cmd run test:e2e`: Passed (`17` Playwright E2E tests including `phase85.spec.ts`)
+  - **Live Provider Probes (`verify_phase85_live.mjs` — temp users cleaned -> `CLEANUP_REMAINING_USERS: 1`, `0` secrets leaked):**
+    - `Gemini` (`gemini-3.5-flash-lite`): `success`, `3359ms`, `189` tokens
+    - `Groq` (dynamic catalog -> `openai/gpt-oss-20b`): `success`, `885ms`, `180` tokens
+    - `Exa` (`auto`): `success`, `1597ms` diag / `702ms` benchmark (`4/4` official results, `$0.007` cost, benchmark winner)
+    - `Serper`: `success`, `1916ms` diag / `1766ms` benchmark (`4` results, `3` official)
+    - `Firecrawl`: `success`, `1281ms`, `1` credit on `https://example.com`
+    - `Tavily`: `error` (`HTTP 401 API_KEY_INVALID` — `.env.local` still holds old `2X83cl-...` key awaiting valid `tvly-...` replacement; fallback to Exa confirmed working during `POST /api/v1/internships/discover`)
+    - `Zyte Scrapy Cloud` (`project_888116`): Guarded cleanly as `key_rotation_required` (`API_KEY_MISSING`, `.env.local` `SCRAPY_CLOUD_API_KEY` empty awaiting rotated key)
+- **Pending User Actions & Approvals:**
+  - Replace `TAVILY_API_KEY` inside `.env.local` with a valid `tvly-...` key so live Tavily `200 OK` diagnostic & P0 tracker primary routing can be verified.
+  - Insert rotated `SCRAPY_CLOUD_API_KEY` inside `.env.local`, confirm Student Pack entitlement on project `888116`, and approve deployment strategy (`scrapy-cloud-deploy` subtree branch or GitHub Actions CI, since Zyte native GitHub integration looks for `scrapy.cfg` at repository root rather than `crawler/`).
+  - Ensure private GitHub repo `https://github.com/VedantDev-Tech/OppSync` exists and explicitly approve `git commit` + `git push -u origin main`.
+
+> **PHASE 12.5 REMINDER:** Revisit Doppler secrets management before Docker integration. Evaluate the free Developer plan or verified GitHub Student Developer Pack entitlement. Introduce Doppler only if it provides meaningful value for multiple services and deployment environments. Keep Doppler optional and preserve environment-variable-based operation without vendor lock-in.
+
+---
+
+## Upcoming Phases
+- **Phase 10–12:** Skills/DSA, Career Assets/Portfolio, AI Intelligence Coaches (`Pending`)
+- **Phase 12.5:** Docker Containerization & Multi-Worker Deployment (`Scheduled Post-Phase 12, Pre-Phase 13`)
+- **Phase 13–14:** Cloud Automation, Security Hardening & Final Deploy (`Pending`)
