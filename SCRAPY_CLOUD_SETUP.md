@@ -34,7 +34,7 @@ Use either non-destructive deployment path after explicit user confirmation of f
 
 ## 3. Step-by-Step Zyte Dashboard GitHub Connection & Entitlement Check
 1. Open **Zyte Dashboard → Scrapy Cloud → OppSync (Project `888116`) → Code & Deploys → Deploy from GitHub**.
-2. Select repository **`VedantDev-Tech/OppSync`** (Private).
+2. Select repository **`VedantDevTech/OppSync`** (Private).
 3. Under **Branch**, select **`scrapy-cloud-deploy`** *(do **not** select `main`, which holds the root Next.js app; `scrapy-cloud-deploy` places `scrapy.cfg`, `scrapinghub.yml`, and `requirements.txt` at root via `git subtree split`)*.
 4. Leave automatic deploys paused until you confirm your free entitlement below.
 5. Open **Organization / Billing / Plan** (or Project `888116` Settings → Units) and verify:
