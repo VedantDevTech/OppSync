@@ -1,0 +1,1 @@
+# OppSync Scrapy Crawler Package
