@@ -5,7 +5,10 @@ import {
   getProviderCredentialStatus,
   isConfiguredSecretValue,
 } from "@/lib/intelligence/configuration/env-config";
-import { verifyScrapyCloudProject } from "@/lib/intelligence/providers/scrapy-cloud";
+import {
+  evaluateCrawlJobOutcome,
+  verifyScrapyCloudProject,
+} from "@/lib/intelligence/providers/scrapy-cloud";
 import { scrapeUrlWithFirecrawl } from "@/lib/intelligence/providers/firecrawl";
 import {
   evaluateBudgetThreshold,
@@ -210,5 +213,43 @@ describe("Phase 8.5 Multi-API Configuration, Quotas, Routing & Security", () => 
     expect(screen.getByText(/Rotate API key in .env.local/i)).toBeInTheDocument();
     expect(screen.getByText(/Deferred to Phase 12.5/i)).toBeInTheDocument();
     expect(screen.getByText(/No provider requests recorded yet/i)).toBeInTheDocument();
+  });
+
+  it("never marks DNS-failed or zero-HTTP-response Scrapy Cloud jobs as successful discovery runs", () => {
+    const failedOutcome = evaluateCrawlJobOutcome(
+      {
+        jobId: "888116/1/4",
+        state: "finished",
+        closeReason: "finished",
+        itemsScraped: 0,
+        errorsCount: 4,
+        responsesCount: 0,
+        exceptionCount: 6,
+        networkFailureCount: 6,
+        dnsFailureCount: 6,
+        robotsUnavailableCount: 1,
+      },
+      0
+    );
+    expect(failedOutcome.outcomeStatus).toBe("failed");
+    expect(failedOutcome.reason).toContain("errors=4");
+
+    const okOutcome = evaluateCrawlJobOutcome(
+      {
+        jobId: "888116/1/5",
+        state: "finished",
+        closeReason: "finished",
+        itemsScraped: 5,
+        errorsCount: 0,
+        responsesCount: 2,
+        exceptionCount: 0,
+        networkFailureCount: 0,
+        dnsFailureCount: 0,
+        robotsUnavailableCount: 0,
+      },
+      5
+    );
+    expect(okOutcome.outcomeStatus).toBe("synced");
+    expect(okOutcome.reason).toBeNull();
   });
 });

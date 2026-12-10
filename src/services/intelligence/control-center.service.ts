@@ -16,7 +16,9 @@ import {
   listAvailableGroqModels,
 } from "@/lib/intelligence/providers/groq";
 import {
+  evaluateCrawlJobOutcome,
   fetchScrapyCloudJobItems,
+  fetchScrapyCloudJobSummary,
   scheduleScrapyCloudSpider,
   verifyScrapyCloudProject,
 } from "@/lib/intelligence/providers/scrapy-cloud";
@@ -593,9 +595,44 @@ export async function triggerOrSyncCrawlJob(params: {
     throw new Error("Crawl job or external Scrapy Cloud job ID not found.");
   }
 
-  const itemsRes = await fetchScrapyCloudJobItems(jobRow.external_job_id as string);
+  const [summaryRes, itemsRes] = await Promise.all([
+    fetchScrapyCloudJobSummary(jobRow.external_job_id as string),
+    fetchScrapyCloudJobItems(jobRow.external_job_id as string),
+  ]);
+
   if (itemsRes.status !== "success" || !itemsRes.data) {
-    return { synced: 0, error: itemsRes.errorMessage };
+    await params.supabase
+      .from("crawl_jobs")
+      .update({
+        status: "failed",
+        error_detail: itemsRes.errorMessage ?? "Failed to retrieve Scrapy Cloud items.",
+        completed_at: new Date().toISOString(),
+      })
+      .eq("id", jobRow.id);
+    return { synced: 0, status: "failed", error: itemsRes.errorMessage };
+  }
+
+  const outcome = evaluateCrawlJobOutcome(
+    summaryRes.status === "success" ? summaryRes.data : null,
+    itemsRes.data.length
+  );
+
+  if (outcome.outcomeStatus === "pending") {
+    return { synced: 0, status: "pending", message: outcome.reason };
+  }
+
+  if (outcome.outcomeStatus === "failed") {
+    await params.supabase
+      .from("crawl_jobs")
+      .update({
+        status: "failed",
+        items_extracted: 0,
+        items_synced: 0,
+        error_detail: outcome.reason,
+        completed_at: new Date().toISOString(),
+      })
+      .eq("id", jobRow.id);
+    return { synced: 0, totalExtracted: 0, status: "failed", error: outcome.reason };
   }
 
   let synced = 0;

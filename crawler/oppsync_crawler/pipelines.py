@@ -44,6 +44,13 @@ def normalize_crawled_record(raw: dict[str, Any]) -> dict[str, Any]:
 class NormalizeAndFingerprintPipeline:
     """Scrapy pipeline normalizing fields, keeping unknown values null, and hashing fingerprints."""
 
-    def process_item(self, item, spider):
+    def __init__(self, crawler=None):
+        self.crawler = crawler
+
+    @classmethod
+    def from_crawler(cls, crawler):
+        return cls(crawler=crawler)
+
+    def process_item(self, item, spider=None):
         raw = item.to_dict() if hasattr(item, "to_dict") else dict(item)
         return normalize_crawled_record(raw)
