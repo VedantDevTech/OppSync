@@ -29,5 +29,4 @@ ITEM_PIPELINES = {
     "oppsync_crawler.pipelines.NormalizeAndFingerprintPipeline": 300,
 }
 
-REQUEST_FINGERPRINTER_IMPLEMENTATION = "2.7"
 FEED_EXPORT_ENCODING = "utf-8"

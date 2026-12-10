@@ -1,0 +1,5 @@
+# Optional local/CI runtime & CLI dependencies outside Zyte Scrapy Cloud
+Scrapy>=2.16.0
+scrapinghub>=2.5.0
+shub>=2.16.0
+lxml>=5.3.0
