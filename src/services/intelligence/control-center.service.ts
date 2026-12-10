@@ -24,6 +24,7 @@ import {
 } from "@/lib/intelligence/providers/scrapy-cloud";
 import { searchWithSerper } from "@/lib/intelligence/providers/serper";
 import { searchWithTavily } from "@/lib/intelligence/providers/tavily";
+import { checkYouTubeChannelDiagnostic } from "@/lib/intelligence/providers/youtube";
 import {
   getCurrentPeriodKeys,
   getProviderCooldownIso,
@@ -47,6 +48,7 @@ const ALL_PROVIDERS: ProviderName[] = [
   "exa",
   "serper",
   "firecrawl",
+  "youtube",
   "scrapy_cloud",
 ];
 
@@ -62,6 +64,7 @@ const PROVIDER_CAPABILITY_MAP: Record<ProviderName, ProviderCapability[]> = {
   exa: ["web_search", "semantic_search", "page_extraction"],
   serper: ["web_search", "targeted_search"],
   firecrawl: ["page_extraction", "website_crawl"],
+  youtube: ["web_search", "targeted_search", "page_extraction"],
   scrapy_cloud: ["page_extraction", "website_crawl"],
 };
 
@@ -95,6 +98,11 @@ const PROVIDER_RESPONSIBILITIES: Record<ProviderName, string[]> = {
     "Difficult SPA extraction",
     "Markdown page conversion",
   ],
+  youtube: [
+    "RSS-first channel monitoring",
+    "1-unit metadata batches",
+    "Bounded video/channel search",
+  ],
   scrapy_cloud: [
     "Scheduled source crawling",
     "Project 888116 spiders",
@@ -108,6 +116,7 @@ const PLANNING_ALLOWANCE_LABEL: Record<ProviderName, string> = {
   exa: "~$10/mo credit assumption (verify in plan)",
   serper: "~2,500 lifetime intro searches (non-renewable assumption)",
   firecrawl: "~1,000 credits/mo assumption (verify in plan)",
+  youtube: "10,000 units/day default (RSS/oEmbed 0 · list 1 · search 100)",
   scrapy_cloud: "1 free unit pending Student Pack & rotated key",
 };
 
@@ -118,6 +127,7 @@ const DISPLAY_NAMES: Record<ProviderName, string> = {
   exa: "Exa Semantic Search",
   serper: "Serper Google Search",
   firecrawl: "Firecrawl",
+  youtube: "YouTube Data API v3",
   scrapy_cloud: "Zyte Scrapy Cloud",
 };
 
@@ -229,7 +239,11 @@ export async function getMultiApiControlCenterBundle(
 
     const dailyReqs = counters
       .filter((c) => c.provider_name === p && c.period_scope === "daily")
-      .reduce((s, c) => s + Number(c.requests_count || 0), 0);
+      .reduce(
+        (s, c) =>
+          s + Number(p === "youtube" ? c.credits_used || 0 : c.requests_count || 0),
+        0
+      );
     const periodCredits = counters
       .filter(
         (c) =>
@@ -271,6 +285,8 @@ export async function getMultiApiControlCenterBundle(
           ? "lifetime_intro_credits"
           : p === "gemini" || p === "groq"
           ? "model_rpm_rpd"
+          : p === "youtube"
+          ? "daily_quota_units"
           : p === "scrapy_cloud"
           ? "compute_units"
           : "monthly_credits",
@@ -283,6 +299,8 @@ export async function getMultiApiControlCenterBundle(
         ? "Deferred to Phase 13 (official APIs, RSS, Cheerio & search active)"
         : p === "scrapy_cloud" && cred.keyRotationRequired
         ? "Rotate API key required"
+        : p === "youtube"
+        ? `Estimated units today: ${dailyReqs} / ${runtime.youtubeDailyQuotaUnits} (RSS & oEmbed = 0 units)`
         : `Locally tracked: ${dailyReqs} today / ${periodCredits.toFixed(2)} period credits`,
       isUsageEstimated: true,
       lastSuccessAt: lastSuccessRow?.created_at ?? null,
@@ -357,6 +375,10 @@ export async function getMultiApiControlCenterBundle(
         event: {
           limit: runtime.searchBudgets.eventLimit,
           used: countMod("event"),
+        },
+        social: {
+          limit: runtime.searchBudgets.socialLimit,
+          used: countMod("social"),
         },
         manual: {
           limit: runtime.searchBudgets.manualLimit,
@@ -442,6 +464,8 @@ export async function runProviderDiagnosticCheck(
     });
   } else if (provider === "firecrawl") {
     res = await scrapeUrlWithFirecrawl("https://example.com");
+  } else if (provider === "youtube") {
+    res = await checkYouTubeChannelDiagnostic();
   } else {
     res = await verifyScrapyCloudProject();
   }

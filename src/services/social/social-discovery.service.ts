@@ -1,16 +1,24 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { AiError, isQuotaExhaustionCode, toSafeAiError } from "@/lib/ai/errors";
-import { generateSearchGroundedTextWithGemini } from "@/lib/ai/gemini-client";
 import { computeContentFingerprint, wrapUntrustedSource } from "@/lib/ai/security";
+import { multiOpportunityExtractionSchema } from "@/lib/ai/validation";
+import { getMultiApiRuntimeConfig } from "@/lib/intelligence/configuration/env-config";
 import {
-  extractReadableTextFromHtml,
-  safeFetchPublicWebPage,
+  checkProviderAvailabilityAndQuota,
+  getCurrentPeriodKeys,
+} from "@/lib/intelligence/quotas/universal-quota";
+import {
+  executeRoutedPageExtraction,
+  executeRoutedSearch,
+  executeRoutedStructuredAi,
+} from "@/lib/intelligence/routing/router.service";
+import {
   validatePublicHttpUrlSyntax,
 } from "@/lib/security/ssrf";
 import { sanitizeExternalUrl } from "@/lib/utils/dedupe";
+import { buildOpportunityExtractionPrompt } from "@/prompts/opportunity-prompts";
 import { analyzeDocumentOrImageWithGemini } from "@/services/ai/document-analysis.service";
 import {
-  extractOpportunitiesFromTextOrUrl,
   mapExtractedCategoryToSlug,
 } from "@/services/ai/extraction.service";
 import {
@@ -19,6 +27,7 @@ import {
 } from "@/services/ai/personalization.service";
 import {
   classifySourceUrlType,
+  hasSuspiciousUrlSignals,
   verifyExtractedOpportunity,
 } from "@/services/ai/verification.service";
 import {
@@ -91,6 +100,90 @@ const SOCIAL_ONLY_HOSTS = new Set([
   "x.com",
   "twitter.com",
 ]);
+
+function normalizeTitleOrgKey(org: string | null | undefined, title: string | null | undefined): string {
+  const clean = (s: string | null | undefined) =>
+    (s ?? "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  return `${clean(org)}::${clean(title)}`;
+}
+
+export function assessFeeAndRiskSignals(params: {
+  candidate: ExtractedOpportunityCandidate;
+  primaryUrl: string | null;
+  socialPostUrl?: string | null;
+}): {
+  feeClassification: "free" | "optional_paid" | "mandatory_paid" | "unknown";
+  riskFlags: string[];
+  isSuspicious: boolean;
+} {
+  const combined = [
+    params.candidate.title,
+    params.candidate.shortDescription,
+    params.candidate.registrationFee,
+    params.candidate.detailedBrief.overview,
+    params.candidate.detailedBrief.benefitsSummary,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+
+  const riskFlags: string[] = [];
+
+  if (params.primaryUrl && hasSuspiciousUrlSignals(params.primaryUrl)) {
+    riskFlags.push("suspicious_url_pattern");
+  }
+  if (
+    /\b(whatsapp only|pay via upi|send screenshot after payment|dm for registration fee|pay now to book seat|pay to get certificate)\b/i.test(
+      combined
+    )
+  ) {
+    riskFlags.push("urgent_payment_or_scam_language");
+  }
+
+  let feeClassification: "free" | "optional_paid" | "mandatory_paid" | "unknown" =
+    "unknown";
+
+  const feeText = (params.candidate.registrationFee ?? "").toLowerCase();
+  const hasExplicitFree =
+    params.candidate.isFree === true ||
+    /\b(free entry|no registration fee|free to attend|zero fee|100% free|completely free|free of cost)\b/i.test(
+      combined
+    );
+  const hasOptionalAddon =
+    /\b(optional certificate|optional workshop|vip pass|optional add-on|upgrade optional)\b/i.test(
+      combined
+    );
+  const hasExplicitPaidFee =
+    params.candidate.isFree === false ||
+    (/\b(mandatory fee|registration fee|entry fee|ticket price|charges apply|paid event|paid course)\b/i.test(
+      combined
+    ) &&
+      /(rs\.?|₹|\$|inr|usd|eur)\s*\d+/i.test(`${feeText} ${combined}`));
+
+  if (hasExplicitFree && hasOptionalAddon) {
+    feeClassification = "optional_paid";
+  } else if (hasExplicitPaidFee && !hasExplicitFree) {
+    feeClassification = "mandatory_paid";
+    riskFlags.push("mandatory_fee_detected");
+  } else if (hasExplicitFree) {
+    feeClassification = "free";
+  }
+
+  const isSuspicious = riskFlags.some(
+    (f) =>
+      f === "suspicious_url_pattern" ||
+      f === "urgent_payment_or_scam_language"
+  );
+
+  return {
+    feeClassification,
+    riskFlags,
+    isSuspicious,
+  };
+}
 
 function inferDomainFocusFromCandidate(
   candidate: ExtractedOpportunityCandidate,
@@ -178,7 +271,7 @@ async function fetchUserProfileAndCareer(
   };
 }
 
-async function persistCrossVerifiedSocialCandidate(params: {
+export async function persistCrossVerifiedSocialCandidate(params: {
   supabase: SupabaseClient;
   userId: string;
   candidate: ExtractedOpportunityCandidate;
@@ -191,6 +284,7 @@ async function persistCrossVerifiedSocialCandidate(params: {
   profile: UserProfile | null;
   career: CareerProfile | null;
 }): Promise<SocialDiscoveryResultRecord | null> {
+  const nowIso = new Date().toISOString();
   const verification = await verifyExtractedOpportunity({
     supabase: params.supabase,
     userId: params.userId,
@@ -207,6 +301,16 @@ async function persistCrossVerifiedSocialCandidate(params: {
     sanitizeExternalUrl(params.candidate.officialWebsite) ??
     sanitizeExternalUrl(params.socialPostUrl);
 
+  const feeAndRisk = assessFeeAndRiskSignals({
+    candidate: params.candidate,
+    primaryUrl,
+    socialPostUrl: params.socialPostUrl,
+  });
+
+  if (feeAndRisk.isSuspicious) {
+    verification.status = "suspicious";
+  }
+
   let hostType = classifySourceUrlType(primaryUrl, params.candidate.organization);
   const host = (() => {
     try {
@@ -218,19 +322,24 @@ async function persistCrossVerifiedSocialCandidate(params: {
 
   const isSocialOnlyUrl = !primaryUrl || SOCIAL_ONLY_HOSTS.has(host);
 
-  // If outbound non-social official candidate URL exists, perform quick HTTP reachability check
-  if (!isSocialOnlyUrl && primaryUrl && verification.status !== "officially_verified") {
+  // If outbound non-social official candidate URL exists, verify reachability cleanly
+  if (!isSocialOnlyUrl && primaryUrl && verification.status !== "officially_verified" && !feeAndRisk.isSuspicious) {
     try {
-      const check = await safeFetchPublicWebPage(primaryUrl, 5000);
-      if (check.statusCode < 400 && hostType === "official") {
+      const ext = await executeRoutedPageExtraction({
+        supabase: params.supabase,
+        userId: params.userId,
+        url: primaryUrl,
+        moduleName: "social",
+      });
+      if (ext.ok && ext.data && (hostType === "official" || hostType === "partner")) {
         verification.status = "officially_verified";
         verification.evidence.push({
           field: "officialCrossVerification",
-          value: check.finalUrl,
-          sourceUrl: check.finalUrl,
-          sourceType: "official",
-          evidenceExcerpt: `Cross-verified official page reachable (HTTP ${check.statusCode}).`,
-          retrievedAt: new Date().toISOString(),
+          value: ext.data.finalUrl,
+          sourceUrl: ext.data.finalUrl,
+          sourceType: hostType === "official" ? "official" : "partner",
+          evidenceExcerpt: `Cross-verified official page reachable via ${ext.providerUsed}.`,
+          retrievedAt: nowIso,
           verificationStatus: "verified",
         });
       }
@@ -262,7 +371,12 @@ async function persistCrossVerifiedSocialCandidate(params: {
     deadlineDate: deadlineItem?.date ?? null,
   });
 
-  if (isSocialOnlyUrl && (gate === "verified_open" || gate === "upcoming")) {
+  if (feeAndRisk.isSuspicious) {
+    gate = "suspicious";
+  } else if (isSocialOnlyUrl && (gate === "verified_open" || gate === "upcoming")) {
+    gate = "review_queue";
+  } else if (feeAndRisk.feeClassification === "mandatory_paid" && gate === "verified_open") {
+    // Keep mandatory-paid offerings out of default free verified feed
     gate = "review_queue";
   }
 
@@ -280,11 +394,72 @@ async function persistCrossVerifiedSocialCandidate(params: {
   );
 
   const safeTitle = params.candidate.title ?? "Untitled Discovery";
+  const safeOrg = params.candidate.organization ?? "Organizer Pending Verification";
   const canonicalUrl =
     primaryUrl ??
     `social://${params.socialPlatform}/${computeContentFingerprint(
       `${params.candidate.organization ?? ""}:${safeTitle}`
     ).slice(0, 16)}`;
+
+  // Cross-platform deduplication: check existing social discovery_results by application_url or normalized org+title
+  const { data: existingCandidates } = await params.supabase
+    .from("discovery_results")
+    .select("id, canonical_url, application_url, title, company_name, extracted_details, verification_status, publication_gate")
+    .eq("user_id", params.userId)
+    .eq("domain_type", "social")
+    .limit(200);
+
+  const targetTitleOrgKey = normalizeTitleOrgKey(safeOrg, safeTitle);
+  const duplicateRow = (existingCandidates ?? []).find((row) => {
+    const r = row as {
+      canonical_url: string;
+      application_url: string | null;
+      title: string;
+      company_name: string;
+    };
+    if (r.canonical_url === canonicalUrl) return true;
+    if (primaryUrl && !isSocialOnlyUrl && (r.application_url === primaryUrl || r.canonical_url === primaryUrl)) {
+      return true;
+    }
+    return normalizeTitleOrgKey(r.company_name, r.title) === targetTitleOrgKey;
+  }) as SocialDiscoveryResultRecord | undefined;
+
+  if (duplicateRow) {
+    const mergedEvidenceUrl = sanitizeExternalUrl(params.socialPostUrl) ?? canonicalUrl;
+    await params.supabase.from("discovery_result_sources").upsert(
+      {
+        user_id: params.userId,
+        result_id: duplicateRow.id,
+        source_kind: params.socialPlatform,
+        source_label: `Cross-platform signal (${params.socialPlatform.toUpperCase()})`,
+        source_url: mergedEvidenceUrl,
+      },
+      { onConflict: "result_id,source_url" }
+    );
+
+    const prevDetails = (duplicateRow.extracted_details ?? {}) as Record<string, unknown>;
+    const prevSecondary = Array.isArray(prevDetails.secondarySources)
+      ? (prevDetails.secondarySources as string[])
+      : [];
+    const nextSecondary = [...new Set([...prevSecondary, mergedEvidenceUrl])].slice(0, 8);
+
+    const { data: mergedRow } = await params.supabase
+      .from("discovery_results")
+      .update({
+        extracted_details: {
+          ...prevDetails,
+          secondarySources: nextSecondary,
+        },
+        evidence_freshness_at: nowIso,
+        last_verified_at: nowIso,
+        change_classification: "updated",
+      })
+      .eq("id", duplicateRow.id)
+      .select("*")
+      .single();
+
+    return (mergedRow as SocialDiscoveryResultRecord) ?? duplicateRow;
+  }
 
   const relevanceScore = Math.max(
     15,
@@ -303,10 +478,15 @@ async function persistCrossVerifiedSocialCandidate(params: {
       ? "Social signal only (awaiting official organizer confirmation)"
       : verification.status === "officially_verified"
       ? "Cross-verified against official source"
+      : feeAndRisk.isSuspicious
+      ? "Flagged for safety review"
       : "Queued for official review",
   ];
   if (params.sourceTimestamp) {
     explanationParts.push(`Timestamp ${params.sourceTimestamp}`);
+  }
+  if (feeAndRisk.feeClassification === "mandatory_paid") {
+    explanationParts.push("Mandatory fee detected (excluded from default free feed)");
   }
 
   const { data: savedRow, error: upsertErr } = await params.supabase
@@ -321,7 +501,7 @@ async function persistCrossVerifiedSocialCandidate(params: {
           sanitizeExternalUrl(params.candidate.applicationUrl) ??
           (isSocialOnlyUrl ? null : primaryUrl),
         title: safeTitle,
-        company_name: params.candidate.organization ?? "Organizer Pending Verification",
+        company_name: safeOrg,
         role_category: params.candidate.category,
         short_summary: params.candidate.shortDescription,
         detailed_brief: params.candidate.detailedBrief,
@@ -332,7 +512,10 @@ async function persistCrossVerifiedSocialCandidate(params: {
         duration_text: params.candidate.duration,
         stipend_text: params.candidate.stipend ?? params.candidate.prize,
         currency: params.candidate.currency,
-        is_paid: !(params.candidate.isFree ?? true),
+        is_paid: feeAndRisk.feeClassification === "mandatory_paid" || feeAndRisk.feeClassification === "optional_paid",
+        fee_classification: feeAndRisk.feeClassification,
+        risk_flags: feeAndRisk.riskFlags,
+        evidence_freshness_at: nowIso,
         posting_date: announcementItem?.date ?? null,
         opening_date: regOpenItem?.date ?? null,
         deadline_date: deadlineItem?.date ?? null,
@@ -352,6 +535,8 @@ async function persistCrossVerifiedSocialCandidate(params: {
           sourceUrls: params.candidate.sourceUrls,
           hostType,
           verificationNotes: verification.summary,
+          feeClassification: feeAndRisk.feeClassification,
+          riskFlags: feeAndRisk.riskFlags,
         },
         verification_evidence: verification.evidence,
         change_classification:
@@ -360,7 +545,7 @@ async function persistCrossVerifiedSocialCandidate(params: {
         social_post_url: sanitizeExternalUrl(params.socialPostUrl),
         source_video_id: params.sourceVideoId ?? null,
         source_video_timestamp: params.sourceTimestamp ?? null,
-        last_verified_at: new Date().toISOString(),
+        last_verified_at: nowIso,
       },
       { onConflict: "user_id,domain_type,canonical_url" }
     )
@@ -371,7 +556,20 @@ async function persistCrossVerifiedSocialCandidate(params: {
     throw new Error(`Failed to persist social discovery result: ${upsertErr.message}`);
   }
 
-  return (savedRow as SocialDiscoveryResultRecord) ?? null;
+  const saved = savedRow as SocialDiscoveryResultRecord;
+  const sourceRef = sanitizeExternalUrl(params.socialPostUrl) ?? canonicalUrl;
+  await params.supabase.from("discovery_result_sources").upsert(
+    {
+      user_id: params.userId,
+      result_id: saved.id,
+      source_kind: params.socialPlatform,
+      source_label: `${params.socialPlatform.toUpperCase()} Discovery`,
+      source_url: sourceRef,
+    },
+    { onConflict: "result_id,source_url" }
+  );
+
+  return saved;
 }
 
 export async function addYouTubeChannelWatchlist(
@@ -383,6 +581,8 @@ export async function addYouTubeChannelWatchlist(
     category: YouTubeChannelCategory;
     targetDomainScope: string[];
     scanFrequency: YouTubeChannelRecord["scan_frequency"];
+    priorityLevel?: number;
+    customKeywords?: string[];
     preferVideoAi: boolean;
     runInitialScan: boolean;
   }
@@ -396,7 +596,10 @@ export async function addYouTubeChannelWatchlist(
     note: string | null;
   } | null;
 }> {
-  const resolved = await resolveYouTubeChannelIdentity(input.channelUrl);
+  const resolved = await resolveYouTubeChannelIdentity(input.channelUrl, {
+    supabase,
+    userId,
+  });
 
   const { data: row, error } = await supabase
     .from("youtube_channels")
@@ -408,10 +611,15 @@ export async function addYouTubeChannelWatchlist(
         channel_name: input.channelName?.trim() || resolved.channelName,
         channel_url: resolved.canonicalChannelUrl,
         rss_feed_url: resolved.rssFeedUrl,
+        uploads_playlist_id: resolved.uploadsPlaylistId,
+        thumbnail_url: resolved.thumbnailUrl,
         category: input.category,
         target_domain_scope: input.targetDomainScope,
         scan_frequency: input.scanFrequency,
-        status: resolved.rssFeedUrl || isYouTubeApiConfigured() ? "active" : "limited_access",
+        priority_level: input.priorityLevel ?? 5,
+        custom_keywords: input.customKeywords ?? [],
+        status:
+          resolved.rssFeedUrl || isYouTubeApiConfigured() ? "active" : "limited_access",
         prefer_video_ai: input.preferVideoAi,
         next_scheduled_scan_at: computeNextScheduledScanAt(
           toScanFrequency(input.scanFrequency)
@@ -470,12 +678,32 @@ export async function scanYouTubeChannelById(
   const channel = chRow as YouTubeChannelRecord;
   const prefs = await getOrCreateSocialPreferences(supabase, userId);
 
-  const fetched = await fetchYouTubeChannelRecentVideos(channel, 6);
-  if (fetched.videos.length === 0) {
+  // Load previously processed video IDs BEFORE polling so RSS-first skips videos.list on unchanged feeds
+  const { data: priorRows } = await supabase
+    .from("youtube_videos_processed")
+    .select("video_id")
+    .eq("user_id", userId)
+    .eq("channel_ref_id", channel.id)
+    .limit(100);
+  const priorSeenIds = new Set(
+    (priorRows ?? []).map((r) => String((r as { video_id: string }).video_id))
+  );
+
+  const fetched = await fetchYouTubeChannelRecentVideos(channel, 6, {
+    supabase,
+    userId,
+    seenVideoIds: priorSeenIds,
+  });
+
+  if (fetched.retrievalMethod === "unavailable" || fetched.videos.length === 0) {
+    const failed = fetched.retrievalMethod === "unavailable";
     await supabase
       .from("youtube_channels")
       .update({
         last_scanned_at: new Date().toISOString(),
+        ...(failed
+          ? { last_error: fetched.note ?? "Unable to reach YouTube feed." }
+          : { last_successful_scan_at: new Date().toISOString(), last_error: null }),
         next_scheduled_scan_at: computeNextScheduledScanAt(
           toScanFrequency(channel.scan_frequency)
         ),
@@ -505,14 +733,20 @@ export async function scanYouTubeChannelById(
 
   let skippedPrefilter = 0;
   let analyzed = 0;
+  let aiAttempted = 0;
   let opportunitiesFound = 0;
   let quotaNote = fetched.note;
+  let lastProcessedVid = channel.last_processed_video_id ?? null;
 
-  // Analyze at most 2 new relevant videos per manual channel scan to protect free-tier quotas
+  // Analyze at most 1 new relevant video per interactive channel scan to stay responsive & protect quota
   for (const vid of fetched.videos) {
     if (seenIds.has(vid.videoId)) continue;
 
-    const evalRes = scoreYouTubeMetadataRelevance(vid, prefs);
+    const evalRes = scoreYouTubeMetadataRelevance(
+      vid,
+      prefs,
+      channel.custom_keywords
+    );
     if (prefs.youtube_metadata_prefilter && !evalRes.relevant) {
       skippedPrefilter += 1;
       await supabase.from("youtube_videos_processed").upsert(
@@ -525,19 +759,22 @@ export async function scanYouTubeChannelById(
           channel_title: vid.channelTitle,
           published_at: vid.publishedAt,
           duration_seconds: vid.durationSeconds,
+          thumbnail_url: vid.thumbnailUrl ?? null,
           description_excerpt: vid.description.slice(0, 500),
           prefilter_status: "skipped_irrelevant",
           prefilter_score: evalRes.score,
           prefilter_reason: evalRes.reason,
           analysis_mode: "none",
+          analysis_method: "none",
           official_urls_found: filterOfficialCandidateUrls(evalRes.outboundUrls),
         },
         { onConflict: "user_id,video_id" }
       );
+      lastProcessedVid = vid.videoId;
       continue;
     }
 
-    if (analyzed >= 2) {
+    if (aiAttempted >= 1) {
       await supabase.from("youtube_videos_processed").upsert(
         {
           user_id: userId,
@@ -548,11 +785,13 @@ export async function scanYouTubeChannelById(
           channel_title: vid.channelTitle,
           published_at: vid.publishedAt,
           duration_seconds: vid.durationSeconds,
+          thumbnail_url: vid.thumbnailUrl ?? null,
           description_excerpt: vid.description.slice(0, 500),
           prefilter_status: "quota_deferred",
           prefilter_score: evalRes.score,
-          prefilter_reason: "Deferred after per-scan cap (2 videos/scan) to protect quota.",
+          prefilter_reason: "Deferred after per-scan cap (1 video/interactive scan) to protect quota.",
           analysis_mode: "none",
+          analysis_method: "none",
           official_urls_found: filterOfficialCandidateUrls(evalRes.outboundUrls),
         },
         { onConflict: "user_id,video_id" }
@@ -560,6 +799,7 @@ export async function scanYouTubeChannelById(
       continue;
     }
 
+    aiAttempted += 1;
     try {
       const ext = await extractOpportunitiesFromYouTubeVideo({
         supabase,
@@ -571,6 +811,8 @@ export async function scanYouTubeChannelById(
       });
 
       analyzed += 1;
+      lastProcessedVid = vid.videoId;
+      if (ext.multimodalNote) quotaNote = ext.multimodalNote;
       let savedFromVid = 0;
 
       for (let i = 0; i < ext.opportunities.length; i += 1) {
@@ -602,11 +844,13 @@ export async function scanYouTubeChannelById(
           channel_title: vid.channelTitle,
           published_at: vid.publishedAt,
           duration_seconds: vid.durationSeconds,
+          thumbnail_url: vid.thumbnailUrl ?? null,
           description_excerpt: vid.description.slice(0, 500),
           prefilter_status: "analyzed",
           prefilter_score: evalRes.score,
           prefilter_reason: evalRes.reason,
           analysis_mode: ext.analysisMode,
+          analysis_method: ext.analysisMethod,
           model_used: ext.modelId,
           extracted_count: savedFromVid,
           timestamps_extracted: ext.timestamps,
@@ -629,11 +873,13 @@ export async function scanYouTubeChannelById(
           channel_title: vid.channelTitle,
           published_at: vid.publishedAt,
           duration_seconds: vid.durationSeconds,
+          thumbnail_url: vid.thumbnailUrl ?? null,
           description_excerpt: vid.description.slice(0, 500),
           prefilter_status: isQuota ? "quota_deferred" : "error",
           prefilter_score: evalRes.score,
           prefilter_reason: evalRes.reason,
           analysis_mode: "none",
+          analysis_method: "none",
           error_detail: safe.message,
         },
         { onConflict: "user_id,video_id" }
@@ -642,11 +888,15 @@ export async function scanYouTubeChannelById(
     }
   }
 
+  const nowIso = new Date().toISOString();
   await supabase
     .from("youtube_channels")
     .update({
       last_video_id: fetched.videos[0]?.videoId ?? channel.last_video_id,
-      last_scanned_at: new Date().toISOString(),
+      last_processed_video_id: lastProcessedVid,
+      last_scanned_at: nowIso,
+      last_successful_scan_at: nowIso,
+      last_error: null,
       next_scheduled_scan_at: computeNextScheduledScanAt(
         toScanFrequency(channel.scan_frequency)
       ),
@@ -691,7 +941,43 @@ export async function importFromSocialOrYouTube(
 
   if (input.inputType === "youtube_video") {
     if (!input.url) throw new AiError("URL_INACCESSIBLE", "YouTube URL is required.", 400);
-    const meta = await fetchSingleYouTubeVideoMetadata(input.url);
+    const parsedVidId = extractYouTubeVideoId(input.url);
+    if (parsedVidId && !input.rawText?.trim()) {
+      const [{ data: prevVideo }, { data: prevResults }] = await Promise.all([
+        supabase
+          .from("youtube_videos_processed")
+          .select("prefilter_status, analysis_mode, model_used")
+          .eq("user_id", userId)
+          .eq("video_id", parsedVidId)
+          .maybeSingle(),
+        supabase
+          .from("discovery_results")
+          .select("*")
+          .eq("user_id", userId)
+          .eq("domain_type", "social")
+          .eq("source_video_id", parsedVidId)
+          .eq("is_dismissed", false)
+          .limit(10),
+      ]);
+      if (
+        prevVideo &&
+        (prevVideo as { prefilter_status?: string }).prefilter_status === "analyzed" &&
+        (prevResults ?? []).length > 0
+      ) {
+        return {
+          savedResults: (prevResults ?? []) as SocialDiscoveryResultRecord[],
+          accessLimitationNote:
+            "Served from previously analyzed YouTube video cache (0 AI tokens consumed).",
+          analysisMode: "cached_video_analysis",
+          modelUsed: (prevVideo as { model_used?: string | null }).model_used ?? null,
+        };
+      }
+    }
+
+    const meta = await fetchSingleYouTubeVideoMetadata(input.url, {
+      supabase,
+      userId,
+    });
     const prefs = await getOrCreateSocialPreferences(supabase, userId);
     const evalRes = scoreYouTubeMetadataRelevance(meta, prefs);
 
@@ -702,6 +988,7 @@ export async function importFromSocialOrYouTube(
       availableCategories: SOCIAL_DEFAULT_CATEGORIES,
       preferMultimodalVideo:
         input.preferMultimodalVideo ?? prefs.prefer_multimodal_video,
+      manualTranscript: input.rawText ?? null,
     });
 
     const savedResults: SocialDiscoveryResultRecord[] = [];
@@ -731,11 +1018,13 @@ export async function importFromSocialOrYouTube(
         channel_title: meta.channelTitle,
         published_at: meta.publishedAt,
         duration_seconds: meta.durationSeconds,
+        thumbnail_url: meta.thumbnailUrl ?? null,
         description_excerpt: meta.description.slice(0, 500),
         prefilter_status: "analyzed",
         prefilter_score: evalRes.score,
         prefilter_reason: "Direct user YouTube import",
         analysis_mode: ext.analysisMode,
+        analysis_method: ext.analysisMethod,
         model_used: ext.modelId,
         extracted_count: savedResults.length,
         timestamps_extracted: ext.timestamps,
@@ -747,8 +1036,8 @@ export async function importFromSocialOrYouTube(
 
     return {
       savedResults,
-      accessLimitationNote: getYouTubeAccessStatusNote(),
-      analysisMode: ext.analysisMode,
+      accessLimitationNote: ext.multimodalNote ?? getYouTubeAccessStatusNote(),
+      analysisMode: ext.analysisMethod,
       modelUsed: ext.modelId,
     };
   }
@@ -799,7 +1088,6 @@ export async function importFromSocialOrYouTube(
     if (!input.url) throw new AiError("URL_INACCESSIBLE", "Social post URL is required.", 400);
     validatePublicHttpUrlSyntax(input.url);
 
-    // If user pasted a YouTube video link inside social_url tab, handle cleanly!
     if (extractYouTubeVideoId(input.url)) {
       return importFromSocialOrYouTube(supabase, userId, {
         ...input,
@@ -814,7 +1102,7 @@ export async function importFromSocialOrYouTube(
       adapter.adapterName === "x_limited_portal"
     ) {
       accessLimitationNote =
-        `${socialPlatform.toUpperCase()} restricts automated scraping without login. If no announcement text was provided, paste the post text or upload a poster screenshot so OppSync can extract & cross-verify official links cleanly.`;
+        `${socialPlatform.toUpperCase()} restricts automated scraping without login. Paste the post caption/transcript or upload a poster screenshot so OppSync can extract & cross-verify official links cleanly.`;
       if (textToAnalyze.length < 15) {
         return {
           savedResults: [],
@@ -824,7 +1112,6 @@ export async function importFromSocialOrYouTube(
         };
       }
     } else {
-      // Support Telegram /s/ public web channel preview or public community blog/announcement pages safely
       let fetchUrl = input.url;
       if (
         (socialPlatform === "telegram" || input.url.includes("t.me/")) &&
@@ -839,21 +1126,26 @@ export async function importFromSocialOrYouTube(
       }
 
       try {
-        const fetched = await safeFetchPublicWebPage(fetchUrl, 8000);
-        if (fetched.statusCode < 400 && fetched.bodyText) {
-          const readable = extractReadableTextFromHtml(fetched.bodyText, 12000);
-          const candidateOfficialLinks = filterOfficialCandidateUrls([
-            ...extractUrlsFromText(readable.text),
-            ...readable.candidateLinks,
-          ]).slice(0, 5);
-          textToAnalyze = `${textToAnalyze}\n\nPublic Source (${fetched.finalUrl}):\nTitle: ${readable.title ?? ""}\n${readable.text.slice(0, 7000)}\nCandidate Outbound URLs: ${candidateOfficialLinks.join(", ")}`.trim();
+        const extRes = await executeRoutedPageExtraction({
+          supabase,
+          userId,
+          url: fetchUrl,
+          moduleName: "social",
+        });
+        if (extRes.ok && extRes.data && extRes.data.contentText) {
+          const candidateOfficialLinks = filterOfficialCandidateUrls(
+            extractUrlsFromText(extRes.data.contentText)
+          ).slice(0, 5);
+          textToAnalyze = `${textToAnalyze}\n\nPublic Source (${extRes.data.finalUrl} via ${extRes.providerUsed}):\nTitle: ${extRes.data.title ?? ""}\n${extRes.data.contentText.slice(0, 7000)}\nCandidate Outbound URLs: ${candidateOfficialLinks.join(", ")}`.trim();
         } else {
-          accessLimitationNote = `Public endpoint returned HTTP ${fetched.statusCode}. Paste announcement text or upload a screenshot if login is required.`;
+          accessLimitationNote =
+            extRes.errorMessage ??
+            "Could not extract enough public text. Paste the announcement text or upload a screenshot.";
         }
       } catch (err) {
         accessLimitationNote =
           err instanceof Error
-            ? `${err.message} Paste the announcement text or upload a poster screenshot to verify offline from scraping.`
+            ? `${err.message} Paste the announcement text or upload a poster screenshot.`
             : "Could not retrieve URL directly.";
       }
     }
@@ -870,18 +1162,35 @@ export async function importFromSocialOrYouTube(
     };
   }
 
-  const ext = await extractOpportunitiesFromTextOrUrl({
-    supabase,
-    userId,
+  const prompt = buildOpportunityExtractionPrompt({
     sourceLabel: `social_${socialPlatform}_import`,
     content: wrapUntrustedSource("social_announcement", textToAnalyze, 12000),
     sourceUrl: input.url ?? null,
     availableCategories: SOCIAL_DEFAULT_CATEGORIES,
-    allowUrlContextTool: false,
   });
 
+  const aiRes = await executeRoutedStructuredAi({
+    supabase,
+    userId,
+    feature: `social_${socialPlatform}_import`,
+    operation: "structured_ai",
+    moduleName: "social",
+    prompt,
+    schema: multiOpportunityExtractionSchema,
+    complexity: "routine",
+    preferredGeminiTier: "balanced",
+  });
+
+  if (aiRes.status !== "success" || !aiRes.data) {
+    throw new AiError(
+      "AI_PROVIDER_ERROR",
+      aiRes.errorMessage ?? "Unable to extract opportunity details from announcement.",
+      aiRes.httpStatus ?? 503
+    );
+  }
+
   const savedResults: SocialDiscoveryResultRecord[] = [];
-  for (const opp of ext.opportunities) {
+  for (const opp of aiRes.data.opportunities) {
     const saved = await persistCrossVerifiedSocialCandidate({
       supabase,
       userId,
@@ -898,8 +1207,8 @@ export async function importFromSocialOrYouTube(
   return {
     savedResults,
     accessLimitationNote,
-    analysisMode: "structured_social_extraction",
-    modelUsed: ext.modelId,
+    analysisMode: `structured_social_extraction (${aiRes.provider})`,
+    modelUsed: `${aiRes.provider}:${aiRes.modelId ?? "default"}`,
   };
 }
 
@@ -911,194 +1220,328 @@ export async function runAutonomousSocialDiscovery(
   youtubeChannelsScanned: number;
   youtubeVideosAnalyzed: number;
   socialSourcesScanned: number;
-  searchMode: "search_grounded" | "official_channels_fallback";
+  searchMode: "multi_api_routed" | "official_channels_fallback";
+  providersUsed: string[];
   itemsSaved: number;
   limitationNote: string | null;
 }> {
-  const { data: channels } = await supabase
-    .from("youtube_channels")
-    .select("id, status")
-    .eq("user_id", userId)
-    .eq("status", "active")
-    .limit(4);
+  const { data: jobRow } = await supabase
+    .from("discovery_jobs")
+    .insert({
+      user_id: userId,
+      domain_type: "social",
+      job_type: "autonomous_social_discovery",
+      status: "processing",
+      current_stage: "scanning_channels_and_public_signals",
+      started_at: new Date().toISOString(),
+    })
+    .select("id")
+    .maybeSingle();
 
-  let youtubeChannelsScanned = 0;
-  let youtubeVideosAnalyzed = 0;
-  let itemsSaved = 0;
-  const notes: string[] = [];
-
-  for (const ch of channels ?? []) {
-    youtubeChannelsScanned += 1;
-    const scan = await scanYouTubeChannelById(
-      supabase,
-      userId,
-      (ch as { id: string }).id
-    );
-    youtubeVideosAnalyzed += scan.analyzed;
-    itemsSaved += scan.opportunitiesFound;
-    if (scan.note) notes.push(scan.note);
-  }
-
-  const { data: socialSources } = await supabase
-    .from("discovery_sources")
-    .select("*")
-    .eq("user_id", userId)
-    .eq("domain_type", "social")
-    .in("status", ["active", "healthy"])
-    .limit(3);
-
-  const { profile, career } = await fetchUserProfileAndCareer(supabase, userId);
-  let socialSourcesScanned = 0;
-
-  for (const src of (socialSources ?? []) as DiscoverySourceRecord[]) {
-    socialSourcesScanned += 1;
-    try {
-      const probe = await probeCareerSourceWithAdapter(
-        src.canonical_url,
-        src.organization_name
-      );
-      for (const item of probe.listings.slice(0, 6)) {
-        const kw = src.role_keywords ?? [];
-        const ex = src.excluded_keywords ?? [];
-        if (!isSocialOpportunityCandidateTitle(item.title, kw, ex)) {
-          continue;
-        }
-        const saved = await persistCrossVerifiedSocialCandidate({
-          supabase,
-          userId,
-          candidate: {
-            title: item.title,
-            organization: item.companyName || src.organization_name,
-            category: "Events",
-            subcategory: null,
-            shortDescription: item.descriptionSnippet || item.title,
-            detailedBrief: {
-              overview: item.descriptionSnippet || item.title,
-              eligibilitySummary: null,
-              requiredSkillsSummary: null,
-              benefitsSummary: null,
-              importantDatesSummary: item.deadlineDate,
-              applicationProcessSummary: null,
-              importantInstructions: [],
-              recommendedNextAction: "Confirm official registration page before applying.",
-            },
-            detailedDescription: item.descriptionSnippet,
-            officialWebsite: item.applicationUrl ?? item.url,
-            applicationUrl: item.applicationUrl ?? item.url,
-            sourceUrls: [item.url, src.canonical_url],
-            eligibility: {
-              education: [],
-              degrees: [],
-              graduationYears: [],
-              academicYears: [],
-              eligibleBranches: [],
-              academicScoreRequirement: null,
-              requiredSkills: [],
-              preferredSkills: [],
-              experience: null,
-              locationRestrictions: item.locationText,
-              workAuthorization: null,
-              ageRequirement: null,
-              additionalRequirements: [],
-            },
-            importantDates: item.deadlineDate
-              ? [
-                  {
-                    kind: "application_deadline",
-                    label: "Deadline",
-                    date: item.deadlineDate,
-                    dateTimeIso: null,
-                    precision: "date",
-                    timezone: null,
-                    confidence: "medium",
-                    evidenceExcerpt: null,
-                  },
-                ]
-              : [],
-            location: item.locationText,
-            participationMode: "unknown",
-            stipend: null,
-            salary: null,
-            prize: null,
-            registrationFee: null,
-            isFree: true,
-            currency: null,
-            travelSupport: null,
-            accommodationSupport: null,
-            duration: null,
-            teamSize: null,
-            rounds: [],
-            applicationInstructions: [],
-            submissionRequirements: [],
-            contactInfo: null,
-            tags: [],
-            missingFields: [],
-            warnings: [],
-            aiRecommendations: [],
-          },
-          socialPlatform: detectSocialPlatformFromUrl(src.canonical_url),
-          socialPostUrl: item.url,
-          sourceId: src.id,
-          profile,
-          career,
-        });
-        if (saved) itemsSaved += 1;
-      }
-    } catch {
-      // Ignore unreachable feed
-    }
-  }
-
-  let searchMode: "search_grounded" | "official_channels_fallback" = "search_grounded";
-  const focus = options?.customFocus?.trim() || "tech internships hackathons developer events";
+  const jobId = (jobRow as { id: string } | null)?.id ?? null;
 
   try {
-    const grounded = await generateSearchGroundedTextWithGemini({
-      supabase,
-      userId,
-      feature: "autonomous_social_discovery_search",
-      searchModule: "social",
-      prompt: `Find recent public YouTube videos or official social announcements mentioning open ${focus} and list ONLY verified titles + official outbound registration links.`,
-    });
+    const [{ profile, career }, prefs] = await Promise.all([
+      fetchUserProfileAndCareer(supabase, userId),
+      getOrCreateSocialPreferences(supabase, userId),
+    ]);
 
-    if (grounded.text.trim().length > 40) {
-      const ext = await extractOpportunitiesFromTextOrUrl({
-        supabase,
-        userId,
-        sourceLabel: "autonomous_social_search_stage2",
-        content: wrapUntrustedSource("social_grounded_notes", grounded.text, 8000),
-        sourceUrl: grounded.groundingUrls[0] ?? null,
-        availableCategories: SOCIAL_DEFAULT_CATEGORIES,
-        allowUrlContextTool: false,
-      });
+    const { data: channels } = await supabase
+      .from("youtube_channels")
+      .select("id, status, priority_level")
+      .eq("user_id", userId)
+      .eq("status", "active")
+      .order("priority_level", { ascending: false })
+      .limit(4);
 
-      for (const opp of ext.opportunities.slice(0, 5)) {
-        const saved = await persistCrossVerifiedSocialCandidate({
+    let youtubeChannelsScanned = 0;
+    let youtubeVideosAnalyzed = 0;
+    let itemsSaved = 0;
+    const notes: string[] = [];
+    const providersUsed = new Set<string>();
+
+    if (prefs.enable_youtube_discovery) {
+      for (const ch of channels ?? []) {
+        youtubeChannelsScanned += 1;
+        const scan = await scanYouTubeChannelById(
           supabase,
           userId,
-          candidate: opp,
-          socialPlatform: "youtube",
-          socialPostUrl: grounded.groundingUrls[0] ?? null,
-          profile,
-          career,
-        });
-        if (saved) itemsSaved += 1;
+          (ch as { id: string }).id
+        );
+        youtubeVideosAnalyzed += scan.analyzed;
+        itemsSaved += scan.opportunitiesFound;
+        if (scan.note) notes.push(scan.note);
+      }
+      if (isYouTubeApiConfigured()) providersUsed.add("youtube");
+    }
+
+    const { data: socialSources } = await supabase
+      .from("discovery_sources")
+      .select("*")
+      .eq("user_id", userId)
+      .eq("domain_type", "social")
+      .in("status", ["active", "healthy"])
+      .limit(3);
+
+    let socialSourcesScanned = 0;
+
+    for (const src of (socialSources ?? []) as DiscoverySourceRecord[]) {
+      socialSourcesScanned += 1;
+      try {
+        const probe = await probeCareerSourceWithAdapter(
+          src.canonical_url,
+          src.organization_name
+        );
+        for (const item of probe.listings.slice(0, 6)) {
+          const kw = src.role_keywords ?? [];
+          const ex = src.excluded_keywords ?? [];
+          if (!isSocialOpportunityCandidateTitle(item.title, kw, ex)) {
+            continue;
+          }
+          const saved = await persistCrossVerifiedSocialCandidate({
+            supabase,
+            userId,
+            candidate: {
+              title: item.title,
+              organization: item.companyName || src.organization_name,
+              category: "Events",
+              subcategory: null,
+              shortDescription: item.descriptionSnippet || item.title,
+              detailedBrief: {
+                overview: item.descriptionSnippet || item.title,
+                eligibilitySummary: null,
+                requiredSkillsSummary: null,
+                benefitsSummary: null,
+                importantDatesSummary: item.deadlineDate,
+                applicationProcessSummary: null,
+                importantInstructions: [],
+                recommendedNextAction: "Confirm official registration page before applying.",
+              },
+              detailedDescription: item.descriptionSnippet,
+              officialWebsite: item.applicationUrl ?? item.url,
+              applicationUrl: item.applicationUrl ?? item.url,
+              sourceUrls: [item.url, src.canonical_url],
+              eligibility: {
+                education: [],
+                degrees: [],
+                graduationYears: [],
+                academicYears: [],
+                eligibleBranches: [],
+                academicScoreRequirement: null,
+                requiredSkills: [],
+                preferredSkills: [],
+                experience: null,
+                locationRestrictions: item.locationText,
+                workAuthorization: null,
+                ageRequirement: null,
+                additionalRequirements: [],
+              },
+              importantDates: item.deadlineDate
+                ? [
+                    {
+                      kind: "application_deadline",
+                      label: "Deadline",
+                      date: item.deadlineDate,
+                      dateTimeIso: null,
+                      precision: "date",
+                      timezone: null,
+                      confidence: "medium",
+                      evidenceExcerpt: null,
+                    },
+                  ]
+                : [],
+              location: item.locationText,
+              participationMode: "unknown",
+              stipend: null,
+              salary: null,
+              prize: null,
+              registrationFee: null,
+              isFree: true,
+              currency: null,
+              travelSupport: null,
+              accommodationSupport: null,
+              duration: null,
+              teamSize: null,
+              rounds: [],
+              applicationInstructions: [],
+              submissionRequirements: [],
+              contactInfo: null,
+              tags: [],
+              missingFields: [],
+              warnings: [],
+              aiRecommendations: [],
+            },
+            socialPlatform: detectSocialPlatformFromUrl(src.canonical_url),
+            socialPostUrl: item.url,
+            sourceId: src.id,
+            profile,
+            career,
+          });
+          if (saved) itemsSaved += 1;
+        }
+      } catch {
+        // Ignore unreachable feed safely
       }
     }
-  } catch (err) {
-    searchMode = "official_channels_fallback";
-    const safe = err instanceof AiError ? err : toSafeAiError(err);
-    notes.push(safe.message);
-  }
 
-  return {
-    youtubeChannelsScanned,
-    youtubeVideosAnalyzed,
-    socialSourcesScanned,
-    searchMode,
-    itemsSaved,
-    limitationNote: notes.length > 0 ? [...new Set(notes)].join(" | ") : null,
-  };
+    let searchMode: "multi_api_routed" | "official_channels_fallback" =
+      "multi_api_routed";
+
+    if (prefs.enable_public_social_signals) {
+      const interests = (career?.career_interests ?? []).slice(0, 3).join(" ");
+      const focus =
+        options?.customFocus?.trim() ||
+        interests ||
+        "software engineering internships student hackathons developer events";
+
+      // 1) Targeted public indexed LinkedIn discovery (Serper primary -> Tavily/Exa fallback)
+      const linkedinSearch = await executeRoutedSearch({
+        supabase,
+        userId,
+        query: `site:linkedin.com/posts OR site:linkedin.com/jobs ${focus} apply official 2026`,
+        intent: "social_indexed",
+        module: "social",
+        maxResults: 4,
+      });
+
+      // 2) Targeted public indexed Instagram discovery (Serper/Tavily)
+      const instagramSearch = await executeRoutedSearch({
+        supabase,
+        userId,
+        query: `site:instagram.com (${focus}) registration hackathon OR internship OR workshop`,
+        intent: "social_indexed",
+        module: "social",
+        maxResults: 3,
+      });
+
+      const allSnippets = [
+        ...linkedinSearch.items.map((i) => ({ ...i, platform: "linkedin" as SocialPlatform })),
+        ...instagramSearch.items.map((i) => ({ ...i, platform: "instagram" as SocialPlatform })),
+      ];
+
+      if (linkedinSearch.items.length > 0) providersUsed.add(linkedinSearch.providerUsed);
+      if (instagramSearch.items.length > 0) providersUsed.add(instagramSearch.providerUsed);
+
+      if (allSnippets.length > 0) {
+        const snippetBlock = allSnippets
+          .map(
+            (item, idx) =>
+              `[${idx + 1}] (${item.platform.toUpperCase()} indexed snippet via ${item.provider})\nTitle: ${item.title}\nURL: ${item.url}\nSnippet: ${item.snippet}`
+          )
+          .join("\n\n");
+
+        const extractPrompt = buildOpportunityExtractionPrompt({
+          sourceLabel: "multi_api_public_social_signals",
+          content: wrapUntrustedSource(
+            "public_indexed_social_results",
+            `Note: These are publicly indexed search snippets from LinkedIn and Instagram (never full private posts). Extract ONLY verifiable opportunities, preserve exact post URLs inside sourceUrls[], extract any official external registration link if stated, and leave unknown deadlines as null.\n\n${snippetBlock}`,
+            10000
+          ),
+          sourceUrl: allSnippets[0]?.url ?? null,
+          availableCategories: SOCIAL_DEFAULT_CATEGORIES,
+        });
+
+        const aiRes = await executeRoutedStructuredAi({
+          supabase,
+          userId,
+          feature: "autonomous_social_discovery_extraction",
+          operation: "structured_ai",
+          moduleName: "social",
+          prompt: extractPrompt,
+          schema: multiOpportunityExtractionSchema,
+          complexity: "routine",
+          preferredGeminiTier: "balanced",
+        });
+
+        if (aiRes.status === "success" && aiRes.data) {
+          providersUsed.add(aiRes.provider);
+          for (const opp of aiRes.data.opportunities.slice(0, 6)) {
+            const matchedUrl =
+              opp.sourceUrls[0] ??
+              allSnippets.find((s) =>
+                s.title.toLowerCase().includes((opp.title ?? "").toLowerCase().slice(0, 12))
+              )?.url ??
+              allSnippets[0]?.url ??
+              null;
+            const plat = detectSocialPlatformFromUrl(matchedUrl);
+            const saved = await persistCrossVerifiedSocialCandidate({
+              supabase,
+              userId,
+              candidate: opp,
+              socialPlatform: plat === "text" ? "linkedin" : plat,
+              socialPostUrl: matchedUrl,
+              profile,
+              career,
+            });
+            if (saved) itemsSaved += 1;
+          }
+        } else if (aiRes.errorMessage) {
+          notes.push(aiRes.errorMessage);
+        }
+      } else {
+        searchMode = "official_channels_fallback";
+        const errMsgs = [...linkedinSearch.errors, ...instagramSearch.errors].map(
+          (e) => `${e.provider}: ${e.message}`
+        );
+        if (errMsgs.length > 0) notes.push(errMsgs[0]!);
+      }
+    }
+
+    const totalSourcesScanned = youtubeChannelsScanned + socialSourcesScanned;
+    const isPartial = notes.length > 0 && itemsSaved === 0 && totalSourcesScanned === 0;
+
+    await supabase.from("discovery_reports").insert({
+      user_id: userId,
+      domain_type: "social",
+      sources_scanned: totalSourcesScanned,
+      sources_succeeded: totalSourcesScanned,
+      sources_failed: 0,
+      new_count: itemsSaved,
+      verified_open_count: itemsSaved,
+      report_payload: {
+        summary: `Scanned ${youtubeChannelsScanned} YouTube channel(s) (${youtubeVideosAnalyzed} analyzed) + ${socialSourcesScanned} social source(s) via ${[...providersUsed].join(", ") || "RSS/Atom"}; saved ${itemsSaved} deduplicated candidate(s).`,
+        providersUsed: [...providersUsed],
+        notes,
+      },
+    });
+
+    if (jobId) {
+      await supabase
+        .from("discovery_jobs")
+        .update({
+          status: isPartial ? "partially_completed" : "completed",
+          current_stage: "completed",
+          results_count: itemsSaved,
+          completed_at: new Date().toISOString(),
+          error_detail: notes.length > 0 ? notes.slice(0, 2).join(" | ") : null,
+        })
+        .eq("id", jobId);
+    }
+
+    return {
+      youtubeChannelsScanned,
+      youtubeVideosAnalyzed,
+      socialSourcesScanned,
+      searchMode,
+      providersUsed: [...providersUsed],
+      itemsSaved,
+      limitationNote: notes.length > 0 ? [...new Set(notes)].join(" | ") : null,
+    };
+  } catch (err) {
+    const safe = err instanceof AiError ? err : toSafeAiError(err);
+    if (jobId) {
+      await supabase
+        .from("discovery_jobs")
+        .update({
+          status: "failed",
+          current_stage: "failed",
+          completed_at: new Date().toISOString(),
+          error_detail: safe.message,
+        })
+        .eq("id", jobId);
+    }
+    throw safe;
+  }
 }
 
 export async function promoteSocialResultToOpportunity(
@@ -1169,10 +1612,15 @@ export async function promoteSocialResultToOpportunity(
       deadline_date: item.deadline_date,
       deadline_precision: item.deadline_precision,
       stipend_text: item.stipend_text,
-      is_free: !item.is_paid,
+      is_free: item.fee_classification !== "mandatory_paid" && !item.is_paid,
       participation_mode: item.work_mode,
       location_text: item.location_text,
-      priority: item.publication_gate === "verified_open" ? "high" : "medium",
+      priority:
+        item.publication_gate === "verified_open"
+          ? "high"
+          : item.publication_gate === "suspicious"
+          ? "low"
+          : "medium",
       application_status: "saved",
       verification_status: item.verification_status,
       registration_status: item.registration_status,
@@ -1181,7 +1629,9 @@ export async function promoteSocialResultToOpportunity(
       relevance_score: item.relevance_score,
       eligibility_reasoning: item.eligibility_reasons,
       skill_match_details: item.skill_match,
-      requires_review: item.publication_gate === "review_queue",
+      requires_review:
+        item.publication_gate !== "verified_open" ||
+        item.verification_status !== "officially_verified",
     })
     .select("id")
     .single();
@@ -1243,6 +1693,9 @@ export async function getSocialDiscoveryBundle(
   supabase: SupabaseClient,
   userId: string
 ): Promise<SocialDiscoveryBundle> {
+  const keys = getCurrentPeriodKeys();
+  const runtime = getMultiApiRuntimeConfig();
+
   const [
     preferences,
     channelsRes,
@@ -1252,12 +1705,15 @@ export async function getSocialDiscoveryBundle(
     resultsRes,
     runsRes,
     reportsRes,
+    ytCountersRes,
+    jobsRes,
   ] = await Promise.all([
     getOrCreateSocialPreferences(supabase, userId),
     supabase
       .from("youtube_channels")
       .select("*")
       .eq("user_id", userId)
+      .order("priority_level", { ascending: false })
       .order("created_at", { ascending: false }),
     supabase
       .from("youtube_videos_processed")
@@ -1295,9 +1751,38 @@ export async function getSocialDiscoveryBundle(
       .from("discovery_reports")
       .select("*")
       .eq("user_id", userId)
+      .eq("domain_type", "social")
       .order("generated_at", { ascending: false })
       .limit(1),
+    supabase
+      .from("provider_quota_counters")
+      .select("credits_used")
+      .eq("user_id", userId)
+      .eq("provider_name", "youtube")
+      .eq("period_scope", "daily")
+      .eq("period_key", keys.daily),
+    supabase
+      .from("discovery_jobs")
+      .select("id, job_type, status, current_stage, results_count, error_detail, created_at, completed_at")
+      .eq("user_id", userId)
+      .eq("domain_type", "social")
+      .order("created_at", { ascending: false })
+      .limit(15),
   ]);
+
+  const ytUnitsUsed = (ytCountersRes.data ?? []).reduce(
+    (sum, r) => sum + Number((r as { credits_used: number }).credits_used || 0),
+    0
+  );
+  const ytLimit = runtime.youtubeDailyQuotaUnits;
+  const ytPct = Math.min(100, Math.round((ytUnitsUsed / Math.max(1, ytLimit)) * 100));
+
+  // Verify live YouTube availability cleanly without spending API units
+  const ytQuotaState = await checkProviderAvailabilityAndQuota({
+    supabase,
+    userId,
+    provider: "youtube",
+  });
 
   const youtubeChannels = (channelsRes.data ?? []) as YouTubeChannelRecord[];
   const videosProcessed = (videosRes.data ?? []) as YouTubeVideoProcessedRecord[];
@@ -1310,6 +1795,13 @@ export async function getSocialDiscoveryBundle(
   return {
     youtubeApiConfigured: isYouTubeApiConfigured(),
     youtubeAccessNote: getYouTubeAccessStatusNote(),
+    youtubeQuota: {
+      unitsUsedToday: ytUnitsUsed,
+      dailyLimitUnits: ytLimit,
+      pctUsed: ytPct,
+      status: ytQuotaState.status,
+    },
+    recentJobs: (jobsRes.data ?? []) as SocialDiscoveryBundle["recentJobs"],
     preferences,
     youtubeChannels,
     videosProcessed,
@@ -1330,10 +1822,12 @@ export async function getSocialDiscoveryBundle(
         (v) => v.prefilter_status === "analyzed"
       ).length,
       verifiedFromSocial: results.filter(
-        (r) => r.publication_gate === "verified_open" || r.publication_gate === "upcoming"
+        (r) =>
+          (r.publication_gate === "verified_open" || r.publication_gate === "upcoming") &&
+          r.fee_classification !== "mandatory_paid"
       ).length,
       needsOfficialVerification: results.filter(
-        (r) => r.publication_gate === "review_queue"
+        (r) => r.publication_gate === "review_queue" || r.publication_gate === "suspicious"
       ).length,
       activeSocialSources: sources.filter(
         (s) => s.status === "active" || s.status === "healthy"

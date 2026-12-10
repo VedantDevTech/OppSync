@@ -71,6 +71,26 @@ export function normalizeProviderHttpError(params: {
   }
 
   if (status === 403) {
+    if (
+      combined.includes("quotaexceeded") ||
+      combined.includes("dailylimitexceeded") ||
+      combined.includes("ratelimitexceeded")
+    ) {
+      return {
+        code: "DAILY_QUOTA_EXHAUSTED",
+        message: `${params.provider} daily quota exhausted cleanly (HTTP 403).`,
+        retryable: false,
+        retryAfterSeconds: retryAfterSeconds ?? 3600,
+      };
+    }
+    if (combined.includes("keyinvalid") || combined.includes("api key not valid")) {
+      return {
+        code: "API_KEY_INVALID",
+        message: `${params.provider} rejected the configured API key (HTTP 403).`,
+        retryable: false,
+        retryAfterSeconds: null,
+      };
+    }
     return {
       code: "SOURCE_ACCESS_RESTRICTED",
       message: `${params.provider} access restricted or forbidden (HTTP 403).`,

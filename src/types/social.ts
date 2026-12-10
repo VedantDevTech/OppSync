@@ -52,17 +52,24 @@ export interface YouTubeChannelRecord {
   channel_name: string;
   channel_url: string;
   rss_feed_url: string | null;
+  thumbnail_url?: string | null;
+  uploads_playlist_id?: string | null;
+  priority_level?: number;
+  custom_keywords?: string[];
   category: YouTubeChannelCategory;
   target_domain_scope: string[];
   scan_frequency: "hourly" | "every_6h" | "every_12h" | "daily" | "weekly" | "manual";
   status: "active" | "paused" | "limited_access" | "error";
   prefer_video_ai: boolean;
   last_video_id: string | null;
+  last_processed_video_id?: string | null;
   last_scanned_at: string | null;
+  last_successful_scan_at?: string | null;
   next_scheduled_scan_at: string | null;
   videos_evaluated_count: number;
   opportunities_extracted_count: number;
   source_health_notes: string | null;
+  last_error?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -87,6 +94,13 @@ export interface YouTubeVideoProcessedRecord {
   prefilter_score: number;
   prefilter_reason: string | null;
   analysis_mode: "none" | "metadata_text" | "gemini_video_multimodal";
+  analysis_method?:
+    | "none"
+    | "gemini_video_multimodal"
+    | "metadata_and_captions"
+    | "metadata_text"
+    | "manual_transcript";
+  thumbnail_url?: string | null;
   model_used: string | null;
   extracted_count: number;
   timestamps_extracted: Array<{
@@ -105,6 +119,9 @@ export interface SocialDiscoveryResultRecord extends DiscoveryResultRecord {
   social_post_url?: string | null;
   source_video_id?: string | null;
   source_video_timestamp?: string | null;
+  fee_classification?: "free" | "optional_paid" | "mandatory_paid" | "unknown";
+  risk_flags?: string[];
+  evidence_freshness_at?: string | null;
 }
 
 export interface SuggestedYouTubeChannel {
@@ -149,6 +166,22 @@ export const SUGGESTED_YOUTUBE_CHANNELS: SuggestedYouTubeChannel[] = [
 export interface SocialDiscoveryBundle {
   youtubeApiConfigured: boolean;
   youtubeAccessNote: string;
+  youtubeQuota?: {
+    unitsUsedToday: number;
+    dailyLimitUnits: number;
+    pctUsed: number;
+    status: string;
+  };
+  recentJobs?: Array<{
+    id: string;
+    job_type: string;
+    status: string;
+    current_stage: string;
+    results_count: number;
+    error_detail: string | null;
+    created_at: string;
+    completed_at: string | null;
+  }>;
   preferences: SocialMonitoringPreferencesRecord;
   youtubeChannels: YouTubeChannelRecord[];
   videosProcessed: YouTubeVideoProcessedRecord[];

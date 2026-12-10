@@ -5,14 +5,26 @@ import {
   isSocialOpportunityCandidateTitle,
 } from "@/services/discovery/adapters.service";
 import {
+  buildTimestampedYouTubeUrl,
   extractUrlsFromText,
   extractYouTubeVideoId,
   filterOfficialCandidateUrls,
+  normalizeYouTubeVideoUrl,
   parseIso8601DurationSeconds,
   parseYouTubeAtomFeed,
   scoreYouTubeMetadataRelevance,
 } from "@/services/social/youtube.service";
-import { detectSocialPlatformFromUrl } from "@/services/social/social-discovery.service";
+import {
+  assessFeeAndRiskSignals,
+  detectSocialPlatformFromUrl,
+  promoteSocialResultToOpportunity,
+} from "@/services/social/social-discovery.service";
+import { YOUTUBE_ENDPOINT_UNIT_COSTS } from "@/lib/intelligence/providers/youtube";
+import { evaluateBudgetThreshold } from "@/lib/intelligence/quotas/universal-quota";
+import {
+  normalizeProviderHttpError,
+  scrubProviderSecrets,
+} from "@/lib/intelligence/security/normalize-error";
 import { SocialDiscoveryWorkspace } from "@/components/social/SocialDiscoveryWorkspace";
 import { SUGGESTED_YOUTUBE_CHANNELS, type SocialDiscoveryBundle } from "@/types/social";
 
@@ -25,6 +37,21 @@ describe("Phase 9 YouTube Metadata Pre-Filter & Social Platform Adapters", () =>
     expect(extractYouTubeVideoId("https://youtube.com/shorts/ZxCvBnM1234")).toBe(
       "ZxCvBnM1234"
     );
+    expect(extractYouTubeVideoId("https://www.youtube.com/live/LiveId12345")).toBe(
+      "LiveId12345"
+    );
+    expect(normalizeYouTubeVideoUrl("https://youtu.be/AbCdEfGh123")).toBe(
+      "https://www.youtube.com/watch?v=AbCdEfGh123"
+    );
+    expect(
+      buildTimestampedYouTubeUrl("https://www.youtube.com/watch?v=AbCdEfGh123", "02:15")
+    ).toBe("https://www.youtube.com/watch?v=AbCdEfGh123&t=135s");
+    expect(
+      buildTimestampedYouTubeUrl("https://www.youtube.com/watch?v=AbCdEfGh123", "00:00")
+    ).toBeNull();
+    expect(
+      buildTimestampedYouTubeUrl("https://www.youtube.com/watch?v=AbCdEfGh123", null)
+    ).toBeNull();
     expect(extractYouTubeVideoId("https://example.com/watch?v=12345678")).toBeNull();
 
     expect(parseIso8601DurationSeconds("PT12M45S")).toBe(765);
@@ -289,6 +316,210 @@ describe("Phase 9 YouTube Metadata Pre-Filter & Social Platform Adapters", () =>
     ).toBeInTheDocument();
     expect(screen.getByText("Google Summer of Code 2027")).toBeInTheDocument();
     expect(screen.getByText("@ 02:15")).toBeInTheDocument();
+    expect(screen.getByText(/Jump @ 02:15/i)).toHaveAttribute(
+      "href",
+      "https://www.youtube.com/watch?v=abc123&t=135s"
+    );
     expect(screen.getByText("Unverified Hiring Post")).toBeInTheDocument();
+  });
+
+  it("classifies free vs mandatory-paid vs suspicious opportunities accurately", () => {
+    const baseCandidate = {
+      title: "AI Workshop",
+      organization: "Example Org",
+      category: "Workshops",
+      subcategory: null,
+      shortDescription: "Free to attend hands-on ML session",
+      detailedBrief: {
+        overview: null,
+        eligibilitySummary: null,
+        requiredSkillsSummary: null,
+        benefitsSummary: null,
+        importantDatesSummary: null,
+        applicationProcessSummary: null,
+        importantInstructions: [],
+        recommendedNextAction: null,
+      },
+      detailedDescription: null,
+      officialWebsite: "https://example.org/workshop",
+      applicationUrl: "https://example.org/workshop",
+      sourceUrls: [],
+      eligibility: {
+        education: [],
+        degrees: [],
+        graduationYears: [],
+        academicYears: [],
+        eligibleBranches: [],
+        academicScoreRequirement: null,
+        requiredSkills: [],
+        preferredSkills: [],
+        experience: null,
+        locationRestrictions: null,
+        workAuthorization: null,
+        ageRequirement: null,
+        additionalRequirements: [],
+      },
+      importantDates: [],
+      location: null,
+      participationMode: "online" as const,
+      stipend: null,
+      salary: null,
+      prize: null,
+      registrationFee: null,
+      isFree: true,
+      currency: null,
+      travelSupport: null,
+      accommodationSupport: null,
+      duration: null,
+      teamSize: null,
+      rounds: [],
+      applicationInstructions: [],
+      submissionRequirements: [],
+      contactInfo: null,
+      tags: [],
+      missingFields: [],
+      warnings: [],
+      aiRecommendations: [],
+    };
+
+    const freeEval = assessFeeAndRiskSignals({
+      candidate: baseCandidate,
+      primaryUrl: "https://example.org/workshop",
+    });
+    expect(freeEval.feeClassification).toBe("free");
+    expect(freeEval.isSuspicious).toBe(false);
+
+    const paidEval = assessFeeAndRiskSignals({
+      candidate: {
+        ...baseCandidate,
+        isFree: false,
+        shortDescription: "Mandatory registration fee Rs. 499 required",
+        registrationFee: "Rs. 499",
+      },
+      primaryUrl: "https://example.org/workshop",
+    });
+    expect(paidEval.feeClassification).toBe("mandatory_paid");
+    expect(paidEval.riskFlags).toContain("mandatory_fee_detected");
+
+    const scamEval = assessFeeAndRiskSignals({
+      candidate: {
+        ...baseCandidate,
+        shortDescription: "Pay via UPI now and send screenshot on WhatsApp only",
+      },
+      primaryUrl: "https://bit.ly/fake-intern",
+    });
+    expect(scamEval.isSuspicious).toBe(true);
+    expect(scamEval.riskFlags).toContain("suspicious_url_pattern");
+    expect(scamEval.riskFlags).toContain("urgent_payment_or_scam_language");
+  });
+
+  it("enforces YouTube endpoint unit accounting, quota thresholds, and secret redaction", () => {
+    expect(YOUTUBE_ENDPOINT_UNIT_COSTS["channels.list"]).toBe(1);
+    expect(YOUTUBE_ENDPOINT_UNIT_COSTS["playlistItems.list"]).toBe(1);
+    expect(YOUTUBE_ENDPOINT_UNIT_COSTS["videos.list"]).toBe(1);
+    expect(YOUTUBE_ENDPOINT_UNIT_COSTS["search.list"]).toBe(100);
+    expect(YOUTUBE_ENDPOINT_UNIT_COSTS.atom_rss).toBe(0);
+    expect(YOUTUBE_ENDPOINT_UNIT_COSTS.oembed).toBe(0);
+
+    expect(evaluateBudgetThreshold({ used: 8600, limit: 10000 }).status).toBe("throttle_85");
+    expect(evaluateBudgetThreshold({ used: 10000, limit: 10000 }).allowed).toBe(false);
+
+    const ytErr = normalizeProviderHttpError({
+      provider: "youtube",
+      status: 403,
+      rawBody: '{"error":{"errors":[{"reason":"quotaExceeded"}]}}',
+    });
+    expect(ytErr.code).toBe("DAILY_QUOTA_EXHAUSTED");
+
+    const redacted = scrubProviderSecrets(
+      "Failed with AIzaSyDummySecretValue1234567890 and gsk_DummySecretValue12345678"
+    );
+    expect(redacted).not.toContain("AIzaSyDummy");
+    expect(redacted).not.toContain("gsk_Dummy");
+  });
+
+  it("enforces requires_review and preserves unverified status when quarantined social results are saved", async () => {
+    const insertedOpps: Array<Record<string, unknown>> = [];
+    const mockSupabase = {
+      from(table: string) {
+        if (table === "discovery_results") {
+          return {
+            select() { return this; },
+            eq() { return this; },
+            single() {
+              return Promise.resolve({
+                data: {
+                  id: "sr-quarantined",
+                  user_id: "u1",
+                  domain_type: "social",
+                  saved_opportunity_id: null,
+                  canonical_url: "social://linkedin/unverified-99",
+                  application_url: null,
+                  title: "Unverified Social Rumor",
+                  company_name: "Unknown Org",
+                  role_category: "Internships",
+                  short_summary: "Unverified social claim.",
+                  location_text: null,
+                  work_mode: "unknown",
+                  deadline_date: null,
+                  deadline_precision: "unknown",
+                  stipend_text: null,
+                  is_paid: false,
+                  fee_classification: "unknown",
+                  verification_status: "unverified",
+                  registration_status: "unknown",
+                  publication_gate: "review_queue",
+                  eligibility_status: "unclear",
+                  eligibility_reasons: [],
+                  skill_match: {},
+                  relevance_score: 30,
+                  social_platform: "linkedin",
+                  social_post_url: "https://linkedin.com/posts/demo",
+                  extracted_details: {},
+                  last_verified_at: null,
+                },
+              });
+            },
+            update() {
+              return {
+                eq() { return this; },
+              };
+            },
+          };
+        }
+        if (table === "opportunity_categories") {
+          return {
+            select() { return this; },
+            eq() { return this; },
+            limit() { return this; },
+            maybeSingle() { return Promise.resolve({ data: { id: "cat-1" } }); },
+          };
+        }
+        if (table === "opportunities") {
+          return {
+            insert(payload: Record<string, unknown>) {
+              insertedOpps.push(payload);
+              return this;
+            },
+            select() { return this; },
+            single() { return Promise.resolve({ data: { id: "opp-1" }, error: null }); },
+          };
+        }
+        return {};
+      },
+    } as never;
+
+    const promoted = await promoteSocialResultToOpportunity(
+      mockSupabase,
+      "u1",
+      "sr-quarantined"
+    );
+    expect(promoted.opportunityId).toBe("opp-1");
+    expect(insertedOpps).toHaveLength(1);
+    expect(insertedOpps[0]?.verification_status).toBe("unverified");
+    expect(insertedOpps[0]?.registration_status).toBe("unknown");
+    expect(insertedOpps[0]?.eligibility_status).toBe("unclear");
+    expect(insertedOpps[0]?.requires_review).toBe(true);
+    expect(insertedOpps[0]?.priority).toBe("medium");
   });
 });

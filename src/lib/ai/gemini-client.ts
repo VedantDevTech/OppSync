@@ -188,7 +188,7 @@ export async function generateStructuredWithGemini<T>(
         }
 
         let useStructuredSchema = !req.useGoogleSearch;
-        const maxAttempts = 2;
+        const maxAttempts = req.requiredCapabilities?.includes("videoInput") ? 1 : 2;
 
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
           try {
@@ -293,9 +293,16 @@ export async function generateStructuredWithGemini<T>(
             if (
               safeErr.code === "AI_MODEL_UNAVAILABLE" ||
               safeErr.code === "SEARCH_GROUNDING_UNAVAILABLE" ||
-              safeErr.code === "DAILY_MODEL_QUOTA_EXHAUSTED"
+              safeErr.code === "DAILY_MODEL_QUOTA_EXHAUSTED" ||
+              safeErr.code === "AI_RATE_LIMITED" ||
+              safeErr.code === "RPM_EXHAUSTED"
             ) {
-              markModelTemporarilyUnavailable(activeModelId);
+              markModelTemporarilyUnavailable(
+                activeModelId,
+                safeErr.code === "AI_RATE_LIMITED" || safeErr.code === "RPM_EXHAUSTED"
+                  ? 90_000
+                  : 15 * 60_000
+              );
               break; // Try next candidate model immediately
             }
 

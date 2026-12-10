@@ -11,6 +11,7 @@ const diagSchema = z.object({
     "exa",
     "serper",
     "firecrawl",
+    "youtube",
     "scrapy_cloud",
   ]),
 });

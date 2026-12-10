@@ -38,6 +38,10 @@ export async function PATCH(
     if (parsed.data.action === "resume") patch.status = "active";
     if (parsed.data.scanFrequency !== undefined)
       patch.scan_frequency = parsed.data.scanFrequency;
+    if (parsed.data.priorityLevel !== undefined)
+      patch.priority_level = parsed.data.priorityLevel;
+    if (parsed.data.customKeywords !== undefined)
+      patch.custom_keywords = parsed.data.customKeywords;
     if (parsed.data.preferVideoAi !== undefined)
       patch.prefer_video_ai = parsed.data.preferVideoAi;
 

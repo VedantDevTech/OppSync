@@ -190,7 +190,7 @@ export function ApiControlCenter({ initialBundle = null }: ApiControlCenterProps
               </CardTitle>
               <CardDescription className="mt-1 text-xs text-[#64748B]">
                 Capability-based provider routing across Gemini, Groq, Tavily, Exa, Serper,
-                Firecrawl, and Zyte Scrapy Cloud (Project {bundle?.scrapyProjectId ?? "888116"}).
+                Firecrawl, YouTube Data API v3, and Zyte Scrapy Cloud (Project {bundle?.scrapyProjectId ?? "888116"}).
                 API keys remain strictly server-side inside <code>.env.local</code> and are never exposed here.
               </CardDescription>
             </div>
@@ -238,12 +238,16 @@ export function ApiControlCenter({ initialBundle = null }: ApiControlCenterProps
                   Locally tracked estimates — cached queries consume 0 credits
                 </span>
               </div>
-              <div className="grid gap-2 sm:grid-cols-4">
+              <div className="grid gap-2 sm:grid-cols-5">
                 {(
                   [
                     ["Internships", bundle.externalSearchBudget.modules.internship],
                     ["Hackathons", bundle.externalSearchBudget.modules.hackathon],
                     ["Events", bundle.externalSearchBudget.modules.event],
+                    [
+                      "Social",
+                      bundle.externalSearchBudget.modules.social ?? { limit: 10, used: 0 },
+                    ],
                     ["Manual", bundle.externalSearchBudget.modules.manual],
                   ] as const
                 ).map(([label, stat]) => (

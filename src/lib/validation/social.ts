@@ -20,7 +20,7 @@ export const socialPreferencesSchema = z.object({
 });
 
 export const addYouTubeChannelSchema = z.object({
-  channelUrl: z.string().trim().url().max(1000),
+  channelUrl: z.string().trim().min(2).max(1000),
   channelName: z.string().trim().min(2).max(140).optional(),
   category: z
     .enum([
@@ -41,6 +41,8 @@ export const addYouTubeChannelSchema = z.object({
   scanFrequency: z
     .enum(["hourly", "every_6h", "every_12h", "daily", "weekly", "manual"])
     .default("daily"),
+  priorityLevel: z.number().int().min(1).max(10).default(5),
+  customKeywords: z.array(z.string().trim().min(1).max(60)).max(30).default([]),
   preferVideoAi: z.boolean().default(true),
   runInitialScan: z.boolean().default(false),
 });
@@ -50,7 +52,15 @@ export const updateYouTubeChannelSchema = z.object({
   scanFrequency: z
     .enum(["hourly", "every_6h", "every_12h", "daily", "weekly", "manual"])
     .optional(),
+  priorityLevel: z.number().int().min(1).max(10).optional(),
+  customKeywords: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
   preferVideoAi: z.boolean().optional(),
+});
+
+export const youtubeSearchSchema = z.object({
+  query: z.string().trim().min(2).max(200),
+  type: z.enum(["video", "channel"]).default("video"),
+  maxResults: z.number().int().min(1).max(10).default(6),
 });
 
 export const socialImportSchema = z.object({

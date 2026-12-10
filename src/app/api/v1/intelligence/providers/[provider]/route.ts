@@ -10,6 +10,7 @@ const providerEnum = z.enum([
   "exa",
   "serper",
   "firecrawl",
+  "youtube",
   "scrapy_cloud",
 ]);
 

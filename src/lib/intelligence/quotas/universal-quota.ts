@@ -8,7 +8,7 @@ import type {
   ProviderName,
 } from "@/lib/intelligence/types";
 
-export type ExternalSearchModule = "internship" | "hackathon" | "event" | "manual";
+export type ExternalSearchModule = "internship" | "hackathon" | "event" | "social" | "manual";
 
 export interface QuotaThresholdState {
   allowed: boolean;
@@ -183,7 +183,14 @@ export async function checkProviderAvailabilityAndQuota(params: {
   const dailyUsed =
     counters
       .filter((c) => c.period_scope === "daily")
-      .reduce((s, c) => s + Number(c.requests_count || 0), 0) ?? 0;
+      .reduce(
+        (s, c) =>
+          s +
+          Number(
+            params.provider === "youtube" ? c.credits_used || 0 : c.requests_count || 0
+          ),
+        0
+      ) ?? 0;
 
   const monthlyUsed =
     counters
@@ -196,7 +203,11 @@ export async function checkProviderAvailabilityAndQuota(params: {
       .reduce((s, c) => s + Number(c.credits_used || 0), 0) ?? 0;
 
   const dailyCap =
-    (userCfgRes.data?.daily_limit_override as number | null) ?? def?.rpd_limit ?? null;
+    (userCfgRes.data?.daily_limit_override as number | null) ??
+    (params.provider === "youtube"
+      ? runtime.youtubeDailyQuotaUnits
+      : def?.rpd_limit) ??
+    null;
   const dailyEval = evaluateBudgetThreshold({
     used: dailyUsed,
     limit: dailyCap,
@@ -255,6 +266,8 @@ export async function checkProviderAvailabilityAndQuota(params: {
         ? runtime.searchBudgets.hackathonLimit
         : params.externalSearchModule === "event"
         ? runtime.searchBudgets.eventLimit
+        : params.externalSearchModule === "social"
+        ? runtime.searchBudgets.socialLimit
         : runtime.searchBudgets.manualLimit;
 
     if (modUsed >= modCap) {
@@ -386,4 +399,54 @@ export async function recordMultiProviderTelemetry(params: {
       { onConflict: "user_id,provider_name" }
     );
   }
+}
+
+export async function checkYouTubeEndpointQuota(params: {
+  supabase?: SupabaseClient;
+  userId?: string;
+  endpoint:
+    | "channels.list"
+    | "playlistItems.list"
+    | "videos.list"
+    | "search.list"
+    | "atom_rss"
+    | "oembed";
+  isHighPriorityOrManual?: boolean;
+}): Promise<QuotaThresholdState> {
+  if (params.endpoint === "atom_rss" || params.endpoint === "oembed") {
+    return { allowed: true, pctUsed: 0, status: "ok" };
+  }
+  if (!params.supabase || !params.userId) {
+    const runtime = getMultiApiRuntimeConfig();
+    const cred = getProviderCredentialStatus("youtube");
+    if (!runtime.enabledProviders.youtube) {
+      return { allowed: false, pctUsed: 0, status: "disabled", reason: "YouTube Data API v3 disabled." };
+    }
+    if (!cred.configured) {
+      return { allowed: false, pctUsed: 0, status: "unconfigured", reason: "YOUTUBE_API_KEY missing." };
+    }
+    return { allowed: true, pctUsed: 0, status: "ok" };
+  }
+
+  const state = await checkProviderAvailabilityAndQuota({
+    supabase: params.supabase,
+    userId: params.userId,
+    provider: "youtube",
+    isHighPriorityOrManual: params.isHighPriorityOrManual,
+  });
+
+  if (!state.allowed) return state;
+
+  // At 85%+, prioritize Atom RSS + cache and disallow expensive 100-unit search.list calls
+  if (params.endpoint === "search.list" && state.pctUsed >= 85) {
+    return {
+      allowed: false,
+      pctUsed: state.pctUsed,
+      status: state.status,
+      reason:
+        "YouTube daily unit budget >=85%; prioritizing zero-unit Atom RSS/cache and skipping 100-unit search.list.",
+    };
+  }
+
+  return state;
 }

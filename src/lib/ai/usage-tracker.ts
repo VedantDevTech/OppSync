@@ -77,17 +77,35 @@ export async function assertDailyAiBudgetAvailable(
   }
 
   const startOfDayIso = `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`;
-  const { count } = await supabase
+  const { data: todayRows, count } = await supabase
     .from("ai_usage_logs")
-    .select("id", { count: "exact", head: true })
+    .select("total_tokens", { count: "exact" })
     .eq("user_id", userId)
-    .gte("created_at", startOfDayIso);
+    .gte("created_at", startOfDayIso)
+    .limit(500);
 
-  const usedToday = count ?? 0;
+  const usedToday = count ?? (todayRows ?? []).length;
   if (usedToday >= prefs.daily_request_limit) {
     throw new AiError(
       "INTERNAL_BUDGET_EXHAUSTED",
       `Daily AI request budget reached (${usedToday}/${prefs.daily_request_limit}). Increase your limit in Settings or try again tomorrow.`,
+      429,
+      false
+    );
+  }
+
+  const dailyTokenCap = Math.max(
+    10_000,
+    Number(process.env.AI_MAX_DAILY_USER_TOKENS ?? 250_000) || 250_000
+  );
+  const tokensUsedToday = (todayRows ?? []).reduce(
+    (sum, r) => sum + Number((r as { total_tokens?: number | null }).total_tokens ?? 0),
+    0
+  );
+  if (tokensUsedToday >= dailyTokenCap) {
+    throw new AiError(
+      "INTERNAL_BUDGET_EXHAUSTED",
+      `Daily AI token budget reached (${tokensUsedToday}/${dailyTokenCap} tokens). Increase AI_MAX_DAILY_USER_TOKENS or retry tomorrow.`,
       429,
       false
     );

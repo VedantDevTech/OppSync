@@ -14,6 +14,7 @@ Copy placeholders from [`.env.example`](./.env.example) into `.env.local` withou
 | `EXA_API_KEY` | Exa AI | Server-only API key; semantic web search |
 | `SERPER_API_KEY` | Serper | Server-only API key; targeted Google search (introductory credits tracked lifetime) |
 | `FIRECRAWL_API_KEY` | Firecrawl | Server-only API key (`fc-...`); escalated only for JS-heavy public pages |
+| `YOUTUBE_API_KEY` | YouTube Data API v3 | Server-only Google API key (`YOUTUBE_DAILY_QUOTA_UNITS=10000` default; RSS & oEmbed consume `0` units) |
 | `SCRAPY_CLOUD_API_KEY` | Zyte Scrapy Cloud | **Leave empty until rotated** if any prior key was screenshot-exposed |
 | `SCRAPY_CLOUD_PROJECT_ID` | Zyte Scrapy Cloud | Project ID (`888116`) |
 | `ENABLE_GEMINI_SEARCH_GROUNDING` | Gemini | Keep `false` on free tier unless grounding quota is verified active |

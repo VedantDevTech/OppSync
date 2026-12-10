@@ -34,14 +34,25 @@ const multiApiConfigSchema = z.object({
   logApiSecrets: z.boolean(),
   enableGeminiSearchGrounding: z.boolean(),
   enabledProviders: z.record(
-    z.enum(["gemini", "groq", "tavily", "exa", "serper", "firecrawl", "scrapy_cloud"]),
+    z.enum([
+      "gemini",
+      "groq",
+      "tavily",
+      "exa",
+      "serper",
+      "firecrawl",
+      "scrapy_cloud",
+      "youtube",
+    ]),
     z.boolean()
   ),
+  youtubeDailyQuotaUnits: z.number().int().min(100).max(1000000),
   searchBudgets: z.object({
     dailyExternalSearchLimit: z.number().int().min(1).max(5000),
     internshipLimit: z.number().int().min(0).max(2000),
     hackathonLimit: z.number().int().min(0).max(2000),
     eventLimit: z.number().int().min(0).max(2000),
+    socialLimit: z.number().int().min(0).max(1000),
     manualLimit: z.number().int().min(0).max(1000),
   }),
   defaults: z.object({
@@ -82,7 +93,14 @@ export function getMultiApiRuntimeConfig(): MultiApiRuntimeConfig {
       serper: parseBool(process.env.ENABLE_SERPER, true),
       firecrawl: parseBool(process.env.ENABLE_FIRECRAWL, true),
       scrapy_cloud: parseBool(process.env.ENABLE_SCRAPY_CLOUD, false),
+      youtube: parseBool(process.env.ENABLE_YOUTUBE, true),
     },
+    youtubeDailyQuotaUnits: parseIntBounded(
+      process.env.YOUTUBE_DAILY_QUOTA_UNITS,
+      10000,
+      100,
+      1000000
+    ),
     searchBudgets: {
       dailyExternalSearchLimit: parseIntBounded(
         process.env.DAILY_EXTERNAL_SEARCH_LIMIT,
@@ -103,6 +121,7 @@ export function getMultiApiRuntimeConfig(): MultiApiRuntimeConfig {
         2000
       ),
       eventLimit: parseIntBounded(process.env.DAILY_EVENT_SEARCH_LIMIT, 15, 0, 2000),
+      socialLimit: parseIntBounded(process.env.DAILY_SOCIAL_SEARCH_LIMIT, 10, 0, 1000),
       manualLimit: parseIntBounded(process.env.DAILY_MANUAL_SEARCH_LIMIT, 5, 0, 1000),
     },
     defaults: {
@@ -170,6 +189,11 @@ export function getProviderCredentialStatus(provider: ProviderName): {
         keyRotationRequired: !configured,
       };
     }
+    case "youtube":
+      return {
+        configured: isConfiguredSecretValue(process.env.YOUTUBE_API_KEY),
+        keyRotationRequired: false,
+      };
   }
 }
 
@@ -182,6 +206,7 @@ export function getServerProviderSecret(provider: ProviderName): string | null {
     serper: process.env.SERPER_API_KEY,
     firecrawl: process.env.FIRECRAWL_API_KEY,
     scrapy_cloud: process.env.SCRAPY_CLOUD_API_KEY,
+    youtube: process.env.YOUTUBE_API_KEY,
   };
   const val = map[provider];
   return isConfiguredSecretValue(val) ? val!.trim() : null;

@@ -5,7 +5,8 @@ export type ProviderName =
   | "exa"
   | "serper"
   | "firecrawl"
-  | "scrapy_cloud";
+  | "scrapy_cloud"
+  | "youtube";
 
 export type OperationType =
   | "web_search"
@@ -142,6 +143,7 @@ export interface MultiApiAnalyticsBundle {
       internship: { limit: number; used: number };
       hackathon: { limit: number; used: number };
       event: { limit: number; used: number };
+      social?: { limit: number; used: number };
       manual: { limit: number; used: number };
     };
   };

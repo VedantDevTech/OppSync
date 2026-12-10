@@ -97,6 +97,14 @@ export interface DashboardBundle {
     latestReportSummary: string | null;
     latestReportDate: string | null;
   };
+  socialOverview?: {
+    activeChannels: number;
+    videosSkippedPrefilter: number;
+    verifiedSocialLeads: number;
+    needsReviewCount: number;
+    latestReportSummary: string | null;
+    latestReportDate: string | null;
+  };
 }
 
 export async function getOrCreateDashboardPreferences(
@@ -315,6 +323,10 @@ export async function getDashboardBundle(
     evResultsRes,
     evPartRes,
     evReportRes,
+    ytChannelsRes,
+    ytVideosRes,
+    socialResultsRes,
+    socialReportRes,
   ] = await Promise.all([
     listCalendarBundle(supabase, userId, {
       rangeStart: `${todayIso}T00:00:00Z`,
@@ -379,6 +391,30 @@ export async function getDashboardBundle(
       .select("report_date, report_payload")
       .eq("user_id", userId)
       .eq("domain_type", "event")
+      .order("generated_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    supabase
+      .from("youtube_channels")
+      .select("id, status")
+      .eq("user_id", userId),
+    supabase
+      .from("youtube_videos_processed")
+      .select("id, prefilter_status")
+      .eq("user_id", userId)
+      .limit(200),
+    supabase
+      .from("discovery_results")
+      .select("id, publication_gate, fee_classification")
+      .eq("user_id", userId)
+      .eq("domain_type", "social")
+      .eq("is_dismissed", false)
+      .limit(150),
+    supabase
+      .from("discovery_reports")
+      .select("report_date, report_payload")
+      .eq("user_id", userId)
+      .eq("domain_type", "social")
       .order("generated_at", { ascending: false })
       .limit(1)
       .maybeSingle(),
@@ -509,6 +545,33 @@ export async function getDashboardBundle(
             | undefined
         )?.summary ?? null,
       latestReportDate: evReportRes?.data?.report_date ?? null,
+    },
+    socialOverview: {
+      activeChannels: (ytChannelsRes?.data ?? []).filter(
+        (c) => c.status === "active"
+      ).length,
+      videosSkippedPrefilter: (ytVideosRes?.data ?? []).filter(
+        (v) => v.prefilter_status === "skipped_irrelevant"
+      ).length,
+      verifiedSocialLeads: (socialResultsRes?.data ?? []).filter(
+        (r) =>
+          (r.publication_gate === "verified_open" ||
+            r.publication_gate === "upcoming") &&
+          r.fee_classification !== "mandatory_paid"
+      ).length,
+      needsReviewCount: (socialResultsRes?.data ?? []).filter(
+        (r) =>
+          r.publication_gate === "review_queue" ||
+          r.publication_gate === "suspicious"
+      ).length,
+      latestReportSummary:
+        (
+          socialReportRes?.data?.report_payload as
+            | { summary?: string }
+            | null
+            | undefined
+        )?.summary ?? null,
+      latestReportDate: socialReportRes?.data?.report_date ?? null,
     },
   };
 }

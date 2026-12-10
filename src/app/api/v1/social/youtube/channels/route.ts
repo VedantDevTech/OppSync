@@ -12,6 +12,7 @@ export async function GET() {
     .from("youtube_channels")
     .select("*")
     .eq("user_id", auth.user.id)
+    .order("priority_level", { ascending: false })
     .order("created_at", { ascending: false });
 
   if (error) {

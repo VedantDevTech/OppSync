@@ -946,6 +946,66 @@ export function DashboardClient({
               </Card>
             )}
 
+            {bundle.socialOverview && (
+              <Card>
+                <CardHeader className="pb-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <CardTitle className="flex items-center gap-2 text-base">
+                        <Radio className="h-4 w-4 text-[#4F46E5]" />
+                        Social Media &amp; YouTube Discovery
+                      </CardTitle>
+                      <CardDescription>
+                        Phase 9 RSS-first YouTube watchlist, public social signals, and official verification gate.
+                      </CardDescription>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Link
+                        href="/ai-intelligence"
+                        className="rounded-md bg-[#4F46E5] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#4338CA]"
+                      >
+                        Open Social Intelligence
+                      </Link>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-3 text-xs">
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
+                      <p className="text-[#64748B]">YouTube Channels</p>
+                      <p className="mt-0.5 text-lg font-semibold text-[#0F172A]">
+                        {bundle.socialOverview.activeChannels}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
+                      <p className="text-[#64748B]">Pre-Filter Skipped</p>
+                      <p className="mt-0.5 text-lg font-semibold text-[#0F172A]">
+                        {bundle.socialOverview.videosSkippedPrefilter}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
+                      <p className="text-[#64748B]">Verified Social</p>
+                      <p className="mt-0.5 text-lg font-semibold text-[#0F172A]">
+                        {bundle.socialOverview.verifiedSocialLeads}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
+                      <p className="text-[#64748B]">Needs Review</p>
+                      <p className="mt-0.5 text-lg font-semibold text-[#0F172A]">
+                        {bundle.socialOverview.needsReviewCount}
+                      </p>
+                    </div>
+                  </div>
+                  {bundle.socialOverview.latestReportSummary ? (
+                    <p className="rounded border border-[#E2E8F0] bg-white px-3 py-2 text-[#334155]">
+                      Latest briefing ({bundle.socialOverview.latestReportDate}):{" "}
+                      {bundle.socialOverview.latestReportSummary}
+                    </p>
+                  ) : null}
+                </CardContent>
+              </Card>
+            )}
+
             <Card>
               <CardHeader>
                 <CardTitle>Connected Modules</CardTitle>

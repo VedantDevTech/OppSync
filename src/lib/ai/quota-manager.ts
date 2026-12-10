@@ -251,7 +251,7 @@ export async function selectHybridModelRoute(params: {
   const rawCandidates: string[] = params.useGoogleSearch
     ? [search, "gemini-2.5-flash"]
     : params.requiredCapabilities.includes("videoInput")
-    ? [reasoning, cfg.models.reasoningFallback, "gemini-3.6-flash", "gemini-3-flash"]
+    ? ["gemini-2.5-flash", reasoning]
     : params.preferredTier === "reasoning"
     ? [reasoning, cfg.models.reasoningFallback, primary, secondary]
     : params.preferredTier === "secondary"
