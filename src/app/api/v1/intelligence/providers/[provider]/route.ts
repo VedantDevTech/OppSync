@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireApiUser } from "@/lib/auth/api-auth";
+import { getMultiApiRuntimeConfig } from "@/lib/intelligence/configuration/env-config";
 
 const providerEnum = z.enum([
   "gemini",
@@ -50,6 +51,19 @@ export async function PATCH(
   }
 
   const d = parsed.data;
+  if (
+    provParsed.data === "scrapy_cloud" &&
+    !getMultiApiRuntimeConfig().enabledProviders.scrapy_cloud &&
+    d.isEnabled === true
+  ) {
+    return NextResponse.json(
+      {
+        error:
+          "Zyte Scrapy Cloud routing is temporarily deferred until Phase 13 (ENABLE_SCRAPY_CLOUD=false).",
+      },
+      { status: 409 }
+    );
+  }
   const patch: Record<string, unknown> = {
     user_id: auth.user.id,
     provider_name: provParsed.data,

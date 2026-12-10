@@ -116,7 +116,8 @@ export interface ProviderStatusSummary {
     | "unconfigured"
     | "key_rotation_required"
     | "quota_exhausted"
-    | "error";
+    | "error"
+    | "deferred";
   capabilities: ProviderCapability[];
   billingModel: string;
   planningAllowanceLabel: string;
@@ -192,5 +193,6 @@ export interface MultiApiAnalyticsBundle {
   }>;
   billingMode: "free" | "paid_allowed";
   dopplerEnabled: boolean;
+  scrapyCloudDeferred?: boolean;
   scrapyProjectId: string;
 }

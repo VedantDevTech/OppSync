@@ -245,7 +245,12 @@ export async function getMultiApiControlCenterBundle(
         (u.status === "success" || u.status === "fallback_success")
     );
 
-    const status: ProviderStatusSummary["connectionStatus"] = cred.keyRotationRequired
+    const isScrapyDeferred =
+      p === "scrapy_cloud" && !runtime.enabledProviders.scrapy_cloud;
+
+    const status: ProviderStatusSummary["connectionStatus"] = isScrapyDeferred
+      ? "deferred"
+      : cred.keyRotationRequired
       ? "key_rotation_required"
       : !cred.configured
       ? "unconfigured"
@@ -258,7 +263,7 @@ export async function getMultiApiControlCenterBundle(
       displayName: DISPLAY_NAMES[p],
       configured: cred.configured,
       enabled,
-      keyRotationRequired: cred.keyRotationRequired,
+      keyRotationRequired: isScrapyDeferred ? false : cred.keyRotationRequired,
       connectionStatus: status,
       capabilities: PROVIDER_CAPABILITY_MAP[p],
       billingModel:
@@ -269,13 +274,16 @@ export async function getMultiApiControlCenterBundle(
           : p === "scrapy_cloud"
           ? "compute_units"
           : "monthly_credits",
-      planningAllowanceLabel: PLANNING_ALLOWANCE_LABEL[p],
+      planningAllowanceLabel: isScrapyDeferred
+        ? "Deferred until Phase 13 — Cloud Automation (cloud DNS compatibility unresolved)"
+        : PLANNING_ALLOWANCE_LABEL[p],
       localUsageToday: dailyReqs,
       localUsageMonthOrLifetime: Number(periodCredits.toFixed(2)),
-      remainingLabel:
-        p === "scrapy_cloud" && cred.keyRotationRequired
-          ? "Rotate API key required"
-          : `Locally tracked: ${dailyReqs} today / ${periodCredits.toFixed(2)} period credits`,
+      remainingLabel: isScrapyDeferred
+        ? "Deferred to Phase 13 (official APIs, RSS, Cheerio & search active)"
+        : p === "scrapy_cloud" && cred.keyRotationRequired
+        ? "Rotate API key required"
+        : `Locally tracked: ${dailyReqs} today / ${periodCredits.toFixed(2)} period credits`,
       isUsageEstimated: true,
       lastSuccessAt: lastSuccessRow?.created_at ?? null,
       lastLatencyMs: health?.latency_ms ?? lastSuccessRow?.latency_ms ?? null,
@@ -386,6 +394,7 @@ export async function getMultiApiControlCenterBundle(
     recentBenchmarks: (benchRes.data ?? []) as MultiApiAnalyticsBundle["recentBenchmarks"],
     billingMode: runtime.billingMode === "paid" ? "paid_allowed" : "free",
     dopplerEnabled: runtime.enableDoppler,
+    scrapyCloudDeferred: runtime.scrapyCloud.deferredToPhase13,
     scrapyProjectId: runtime.scrapyCloud.projectId,
   };
 }
@@ -412,7 +421,7 @@ export async function runProviderDiagnosticCheck(
       operation: "health_check",
       prompt: 'Return JSON {"ok": true}',
       schema: diagSchema,
-      maxTokens: 60,
+      maxTokens: 256,
     });
   } else if (provider === "tavily") {
     res = await searchWithTavily({
@@ -551,8 +560,14 @@ export async function triggerOrSyncCrawlJob(params: {
   domainType?: "internship" | "hackathon" | "event";
   crawlJobId?: string;
 }) {
-  const cfg = getMultiApiRuntimeConfig().scrapyCloud;
+  const runtime = getMultiApiRuntimeConfig();
+  const cfg = runtime.scrapyCloud;
   if (params.action === "schedule") {
+    if (!runtime.enabledProviders.scrapy_cloud || cfg.deferredToPhase13) {
+      throw new Error(
+        "Zyte Scrapy Cloud job scheduling is temporarily deferred until Phase 13 — Cloud Automation (ENABLE_SCRAPY_CLOUD=false)."
+      );
+    }
     if (!params.targetUrl || !params.spiderName) {
       throw new Error("spiderName and targetUrl are required.");
     }

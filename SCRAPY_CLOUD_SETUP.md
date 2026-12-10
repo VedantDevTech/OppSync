@@ -1,7 +1,11 @@
 # OppSync — Zyte Scrapy Cloud Setup (`SCRAPY_CLOUD_SETUP.md`)
 
+> **Status:** `Temporarily Deferred Until Phase 13 — Cloud Automation (Not Verified Live)` (`ENABLE_SCRAPY_CLOUD=false`)  
 > **Project ID:** `888116` · **Project Name:** `OppSync`  
-> **Directory:** [`crawler/`](./crawler)
+> **Directory:** [`crawler/`](./crawler) · **Deploy Branch:** `scrapy-cloud-deploy` (`90b9619`)
+
+> [!NOTE]
+> Live Zyte Scrapy Cloud execution is paused under `ENABLE_SCRAPY_CLOUD=false` because cloud job `888116/1/4` encountered `socket.gaierror: [Errno -5] No address associated with hostname` inside Zyte's container before async Twisted DNS + `AF_INET` fallback + `RobotsFailSafeMiddleware` hardening (`90b9619`). All crawler code, Git branches, tests, and SSRF protections are preserved cleanly for Phase 13 resumption.
 
 ## 1. Security Prerequisite (API Key Rotation)
 Because a prior Scrapy Cloud API key was visible in a screenshot, OppSync refuses live Scrapy Cloud API calls whenever `SCRAPY_CLOUD_API_KEY` is empty or unrotated (`key_rotation_required` in Control Center).

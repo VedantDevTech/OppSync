@@ -12,11 +12,56 @@ function buildScrapyAuthHeader(): string | null {
   return `Basic ${Buffer.from(`${apiKey}:`).toString("base64")}`;
 }
 
+function buildDeferredScrapyResponse<TData>(params: {
+  modelId: string;
+  operation: "health_check" | "website_crawl";
+  queryOrSource: string;
+  started: number;
+}): NormalizedProviderResponse<TData> {
+  return {
+    provider: "scrapy_cloud",
+    modelId: params.modelId,
+    operation: params.operation,
+    queryOrSource: params.queryOrSource,
+    status: "error",
+    data: null,
+    sourceUrls: [],
+    evidence: [],
+    retrievedAt: new Date().toISOString(),
+    durationMs: Date.now() - params.started,
+    usage: {
+      inputTokens: null,
+      outputTokens: null,
+      totalTokens: null,
+      creditsUsed: 0,
+      estimatedCostUsd: 0,
+      isEstimated: true,
+    },
+    errorCode: "PROVIDER_DISABLED",
+    errorMessage:
+      "Zyte Scrapy Cloud integration is temporarily deferred until Phase 13 — Cloud Automation (ENABLE_SCRAPY_CLOUD=false).",
+    httpStatus: 503,
+    retryable: false,
+    retryAfterSeconds: null,
+    cacheStatus: "bypassed",
+    verificationStatus: "not_applicable",
+  };
+}
+
 export async function verifyScrapyCloudProject(): Promise<
   NormalizedProviderResponse<{ projectId: string; spiders: string[] }>
 > {
   const started = Date.now();
-  const cfg = getMultiApiRuntimeConfig().scrapyCloud;
+  const runtime = getMultiApiRuntimeConfig();
+  const cfg = runtime.scrapyCloud;
+  if (!runtime.enabledProviders.scrapy_cloud) {
+    return buildDeferredScrapyResponse({
+      modelId: `project_${cfg.projectId}`,
+      operation: "health_check",
+      queryOrSource: `project:${cfg.projectId}`,
+      started,
+    });
+  }
   const cred = getProviderCredentialStatus("scrapy_cloud");
   const auth = buildScrapyAuthHeader();
 
@@ -162,7 +207,16 @@ export async function scheduleScrapyCloudSpider(params: {
   domainType: string;
 }): Promise<NormalizedProviderResponse<{ jobId: string }>> {
   const started = Date.now();
-  const cfg = getMultiApiRuntimeConfig().scrapyCloud;
+  const runtime = getMultiApiRuntimeConfig();
+  const cfg = runtime.scrapyCloud;
+  if (!runtime.enabledProviders.scrapy_cloud) {
+    return buildDeferredScrapyResponse({
+      modelId: params.spiderName,
+      operation: "website_crawl",
+      queryOrSource: params.targetUrl,
+      started,
+    });
+  }
   const auth = buildScrapyAuthHeader();
 
   if (!auth) {
@@ -383,7 +437,16 @@ export async function fetchScrapyCloudJobSummary(
   jobId: string
 ): Promise<NormalizedProviderResponse<ScrapyCloudJobSummary>> {
   const started = Date.now();
-  const cfg = getMultiApiRuntimeConfig().scrapyCloud;
+  const runtime = getMultiApiRuntimeConfig();
+  const cfg = runtime.scrapyCloud;
+  if (!runtime.enabledProviders.scrapy_cloud) {
+    return buildDeferredScrapyResponse({
+      modelId: jobId,
+      operation: "website_crawl",
+      queryOrSource: jobId,
+      started,
+    });
+  }
   const auth = buildScrapyAuthHeader();
   if (!auth) {
     return {
@@ -560,6 +623,15 @@ export async function fetchScrapyCloudJobItems(
   jobId: string
 ): Promise<NormalizedProviderResponse<Array<Record<string, unknown>>>> {
   const started = Date.now();
+  const runtime = getMultiApiRuntimeConfig();
+  if (!runtime.enabledProviders.scrapy_cloud) {
+    return buildDeferredScrapyResponse({
+      modelId: jobId,
+      operation: "website_crawl",
+      queryOrSource: jobId,
+      started,
+    });
+  }
   const auth = buildScrapyAuthHeader();
   if (!auth) {
     return {

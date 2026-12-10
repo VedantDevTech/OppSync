@@ -56,6 +56,7 @@ const multiApiConfigSchema = z.object({
     projectId: z.string(),
     autoDeploy: z.boolean(),
     maxConcurrentJobs: z.number().int().min(1).max(5),
+    deferredToPhase13: z.boolean(),
   }),
 });
 
@@ -80,7 +81,7 @@ export function getMultiApiRuntimeConfig(): MultiApiRuntimeConfig {
       exa: parseBool(process.env.ENABLE_EXA, true),
       serper: parseBool(process.env.ENABLE_SERPER, true),
       firecrawl: parseBool(process.env.ENABLE_FIRECRAWL, true),
-      scrapy_cloud: parseBool(process.env.ENABLE_SCRAPY_CLOUD, true),
+      scrapy_cloud: parseBool(process.env.ENABLE_SCRAPY_CLOUD, false),
     },
     searchBudgets: {
       dailyExternalSearchLimit: parseIntBounded(
@@ -121,6 +122,7 @@ export function getMultiApiRuntimeConfig(): MultiApiRuntimeConfig {
         1,
         5
       ),
+      deferredToPhase13: !parseBool(process.env.ENABLE_SCRAPY_CLOUD, false),
     },
   });
 }

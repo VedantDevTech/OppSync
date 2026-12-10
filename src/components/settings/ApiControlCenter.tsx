@@ -201,6 +201,10 @@ export function ApiControlCenter({ initialBundle = null }: ApiControlCenterProps
               <Badge variant="outline">
                 Doppler: {bundle?.dopplerEnabled ? "Enabled" : "Deferred to Phase 12.5"}
               </Badge>
+              <Badge variant="outline" className="border-slate-200 bg-slate-50 text-slate-700">
+                Zyte Scrapy Cloud:{" "}
+                {bundle?.scrapyCloudDeferred === false ? "Active" : "Deferred to Phase 13"}
+              </Badge>
               <Button size="sm" variant="outline" onClick={() => void loadBundle()}>
                 <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
                 Refresh
@@ -267,6 +271,8 @@ export function ApiControlCenter({ initialBundle = null }: ApiControlCenterProps
               ? "border-emerald-200 bg-emerald-50 text-emerald-700"
               : p.connectionStatus === "key_rotation_required"
               ? "border-amber-200 bg-amber-50 text-amber-800"
+              : p.connectionStatus === "deferred"
+              ? "border-slate-200 bg-slate-100 text-slate-700"
               : p.connectionStatus === "error" || p.connectionStatus === "quota_exhausted"
               ? "border-rose-200 bg-rose-50 text-rose-700"
               : "border-slate-200 bg-slate-50 text-slate-700";
@@ -332,7 +338,10 @@ export function ApiControlCenter({ initialBundle = null }: ApiControlCenterProps
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={testingProvider === p.provider}
+                    disabled={
+                      testingProvider === p.provider ||
+                      p.connectionStatus === "deferred"
+                    }
                     onClick={() => void handleTestConnection(p.provider)}
                     className="h-7 px-2.5 text-[11px]"
                   >
@@ -341,16 +350,23 @@ export function ApiControlCenter({ initialBundle = null }: ApiControlCenterProps
                     ) : (
                       <Zap className="mr-1 h-3 w-3" />
                     )}
-                    Test Connection
+                    {p.connectionStatus === "deferred" ? "Deferred (Phase 13)" : "Test Connection"}
                   </Button>
                   <Button
                     size="sm"
                     variant={p.enabled ? "outline" : "default"}
-                    disabled={togglingProvider === p.provider}
+                    disabled={
+                      togglingProvider === p.provider ||
+                      p.connectionStatus === "deferred"
+                    }
                     onClick={() => void handleToggleProvider(p.provider, !p.enabled)}
                     className="h-7 px-2.5 text-[11px]"
                   >
-                    {p.enabled ? "Disable" : "Enable"}
+                    {p.connectionStatus === "deferred"
+                      ? "Deferred"
+                      : p.enabled
+                      ? "Disable"
+                      : "Enable"}
                   </Button>
                 </div>
               </CardContent>

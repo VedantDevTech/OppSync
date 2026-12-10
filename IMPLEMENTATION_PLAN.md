@@ -111,8 +111,9 @@
 ### Phase 13 — Production Cloud Automation, Notifications & External Integrations
 - Migration for `automation_jobs`, `external_integrations`.
 - Implement Supabase Edge Functions + `pg_cron` (plus Vercel Cron fallback) for source scans, discovery agents, reminder dispatch, daily reports, and source health checks.
+- **Revisit & Complete Deferred Zyte Scrapy Cloud Integration:** Re-verify cloud container outbound DNS compatibility (`888116/1/4` previously failed with `socket.gaierror: [Errno -5] No address associated with hostname` on `stripe.com` before `90b9619` async Twisted DNS + `AF_INET` fallback + `RobotsFailSafeMiddleware` were pushed), re-enable `ENABLE_SCRAPY_CLOUD=true` once live cloud DNS & rotated credentials are verified, and test controlled `career_spider` / `hackathon_spider` / `event_spider` runs.
 - Integrate Resend Email, Web Push (VAPID + Service Worker), Telegram Bot API webhook/verification, Google Calendar OAuth sync, and Account Export/Deletion APIs.
-- **Verification Gate:** Queue idempotency & retry backoff tests, notification delivery log tests, Google Calendar token encryption tests.
+- **Verification Gate:** Queue idempotency & retry backoff tests, notification delivery log tests, Google Calendar token encryption tests, and live Zyte Scrapy Cloud crawl verification.
 
 ### Phase 14 — Hardening, Security Audit, Performance Optimization & Deployment
 - Comprehensive security audit (RLS coverage across every table, SSRF, CSP headers, signed URLs, secret scan).

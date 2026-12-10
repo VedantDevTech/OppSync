@@ -1,5 +1,10 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
+import { z } from "zod";
+import {
+  invokeGroqStructured,
+  resetGroqCatalogCacheForTests,
+} from "@/lib/intelligence/providers/groq";
 import {
   getMultiApiRuntimeConfig,
   getProviderCredentialStatus,
@@ -7,6 +12,7 @@ import {
 } from "@/lib/intelligence/configuration/env-config";
 import {
   evaluateCrawlJobOutcome,
+  scheduleScrapyCloudSpider,
   verifyScrapyCloudProject,
 } from "@/lib/intelligence/providers/scrapy-cloud";
 import { scrapeUrlWithFirecrawl } from "@/lib/intelligence/providers/firecrawl";
@@ -25,9 +31,18 @@ import type { MultiApiAnalyticsBundle } from "@/lib/intelligence/types";
 
 describe("Phase 8.5 Multi-API Configuration, Quotas, Routing & Security", () => {
   const origScrapy = process.env.SCRAPY_CLOUD_API_KEY;
+  const origEnableScrapy = process.env.ENABLE_SCRAPY_CLOUD;
+  const origGroq = process.env.GROQ_API_KEY;
 
   afterEach(() => {
-    process.env.SCRAPY_CLOUD_API_KEY = origScrapy;
+    if (origScrapy === undefined) delete process.env.SCRAPY_CLOUD_API_KEY;
+    else process.env.SCRAPY_CLOUD_API_KEY = origScrapy;
+    if (origEnableScrapy === undefined) delete process.env.ENABLE_SCRAPY_CLOUD;
+    else process.env.ENABLE_SCRAPY_CLOUD = origEnableScrapy;
+    if (origGroq === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = origGroq;
+    vi.unstubAllGlobals();
+    resetGroqCatalogCacheForTests();
     resetUniversalQuotaForTests();
   });
 
@@ -37,10 +52,13 @@ describe("Phase 8.5 Multi-API Configuration, Quotas, Routing & Security", () => 
     expect(isConfiguredSecretValue("")).toBe(false);
     expect(isConfiguredSecretValue("valid_secret_123456")).toBe(true);
 
+    delete process.env.ENABLE_SCRAPY_CLOUD;
     const cfg = getMultiApiRuntimeConfig();
     expect(cfg.billingMode).toBe("free");
     expect(cfg.allowPaidApiUsage).toBe(false);
     expect(cfg.enableDoppler).toBe(false);
+    expect(cfg.enabledProviders.scrapy_cloud).toBe(false);
+    expect(cfg.scrapyCloud.deferredToPhase13).toBe(true);
     expect(cfg.searchBudgets.dailyExternalSearchLimit).toBe(60);
 
     delete process.env.SCRAPY_CLOUD_API_KEY;
@@ -116,6 +134,20 @@ describe("Phase 8.5 Multi-API Configuration, Quotas, Routing & Security", () => 
     expect(ssrfAttempt.status).toBe("error");
     expect(ssrfAttempt.errorCode).toBe("SOURCE_ACCESS_RESTRICTED");
 
+    delete process.env.ENABLE_SCRAPY_CLOUD;
+    const scrapyDeferred = await verifyScrapyCloudProject();
+    expect(scrapyDeferred.status).toBe("error");
+    expect(scrapyDeferred.errorCode).toBe("PROVIDER_DISABLED");
+
+    const scheduleDeferred = await scheduleScrapyCloudSpider({
+      spiderName: "career_spider",
+      targetUrl: "https://stripe.com/careers/search?teams=University",
+      domainType: "internship",
+    });
+    expect(scheduleDeferred.status).toBe("error");
+    expect(scheduleDeferred.errorCode).toBe("PROVIDER_DISABLED");
+
+    process.env.ENABLE_SCRAPY_CLOUD = "true";
     delete process.env.SCRAPY_CLOUD_API_KEY;
     const scrapyGuard = await verifyScrapyCloudProject();
     expect(scrapyGuard.status).toBe("error");
@@ -251,5 +283,50 @@ describe("Phase 8.5 Multi-API Configuration, Quotas, Routing & Security", () => 
     );
     expect(okOutcome.outcomeStatus).toBe("synced");
     expect(okOutcome.reason).toBeNull();
+  });
+
+  it("filters non-chat Groq models, enforces max_tokens >= 256, and classifies truncated JSON cleanly", async () => {
+    process.env.GROQ_API_KEY = "gsk_testGroqCatalogMockValue123456";
+    resetGroqCatalogCacheForTests();
+    let capturedMaxTokens = 0;
+
+    const mockFetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/models")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: "canopylabs/orpheus-v1-english", active: true },
+              { id: "openai/gpt-oss-safeguard-20b", active: true },
+              { id: "whisper-large-v3", active: true },
+              { id: "openai/gpt-oss-20b", active: true },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      const parsedBody = JSON.parse(String(init?.body ?? "{}"));
+      capturedMaxTokens = parsedBody.max_tokens;
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: null }, finish_reason: "length" }],
+          usage: { prompt_tokens: 140, completion_tokens: 256, total_tokens: 396 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    });
+    vi.stubGlobal("fetch", mockFetch);
+
+    const res = await invokeGroqStructured({
+      operation: "health_check",
+      prompt: 'Return JSON {"ok": true}',
+      schema: z.object({ ok: z.boolean() }),
+      maxTokens: 60,
+    });
+
+    expect(capturedMaxTokens).toBeGreaterThanOrEqual(256);
+    expect(res.modelId).toBe("openai/gpt-oss-20b");
+    expect(res.status).toBe("error");
+    expect(res.errorCode).toBe("INVALID_STRUCTURED_OUTPUT");
   });
 });
