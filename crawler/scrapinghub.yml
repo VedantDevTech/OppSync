@@ -1,7 +1,7 @@
 project: 888116
 requirements:
   file: requirements.txt
-stacks:
-  scrapy: 2.12-20250101
+# Use Project 888116's managed default Zyte Scrapy Cloud stack rather than
+# invalid `stacks: scrapy:` overrides so Scrapy, Twisted, pyOpenSSL, and
+# cryptography remain version-aligned in the container runtime.
 # NOTE: Do NOT store SCRAPY_CLOUD_API_KEY inside scrapinghub.yml or Git.
-# Authenticate securely via interactive `shub login` after rotating any exposed keys.

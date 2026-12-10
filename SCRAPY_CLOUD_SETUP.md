@@ -27,10 +27,12 @@ Use either non-destructive deployment path after explicit user confirmation of f
 3. **Option C — Interactive CLI (macOS/Linux or permitted host):**
    ```bash
    cd crawler
-   pip install -r requirements.txt
+   python -m pip install -r requirements-dev.txt
    shub login
    shub deploy 888116
    ```
+
+*Keep `requirements.txt` free of conflicting `Scrapy`/`Twisted`/`pyOpenSSL`/`shub` pins so Zyte's managed stack keeps framework versions aligned. Never embed API keys inside `scrapinghub.yml`, `scrapy.cfg`, CLI arguments, or Git. Keep `SCRAPY_CLOUD_AUTO_DEPLOY=false` until explicitly approved.*
 
 ## 3. Step-by-Step Zyte Dashboard GitHub Connection & Entitlement Check
 1. Open **Zyte Dashboard → Scrapy Cloud → OppSync (Project `888116`) → Code & Deploys → Deploy from GitHub**.

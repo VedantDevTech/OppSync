@@ -8,14 +8,16 @@ Scrapy project configured for **Zyte Scrapy Cloud Project `888116`** (`scrapingh
 - Do NOT execute AI-generated arbitrary code; spiders accept only validated JSON/parameter selectors (`allowed_domains`, CSS/XPath selectors).
 
 ## Deployment Workflow (Manual Approval Required)
+`requirements.txt` is intentionally reserved for extra dependencies beyond Zyte Scrapy Cloud's managed stack (avoiding version splits between pinned `Scrapy` and stack `Twisted`/`pyOpenSSL`). For local development or CI runs outside Zyte, install `requirements-dev.txt`:
+
 ```bash
 cd crawler
-pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
 shub login
 shub deploy 888116
 ```
 
-## Running Local Crawler Unit Tests
+## Running Local Crawler Unit & Runtime Tests
 ```bash
 python -m unittest discover -s crawler/tests -v
 ```
