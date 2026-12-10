@@ -18,10 +18,14 @@ AUTOTHROTTLE_TARGET_CONCURRENCY = 1.0
 
 COOKIES_ENABLED = False
 REDIRECT_ENABLED = False  # Validated explicit redirects via SsrfGuardMiddleware
+TELNETCONSOLE_ENABLED = False  # Disabled in production for security
+DNSCACHE_ENABLED = True
+DNS_TIMEOUT = 30.0
 
 USER_AGENT = "OppSyncCrawler/1.0 (+https://oppsync.example.com/crawler-policy)"
 
 DOWNLOADER_MIDDLEWARES = {
+    "oppsync_crawler.middlewares.RobotsFailSafeMiddleware": 110,
     "oppsync_crawler.middlewares.SsrfGuardMiddleware": 543,
 }
 
