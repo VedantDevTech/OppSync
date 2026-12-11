@@ -122,3 +122,16 @@
 - Full Playwright E2E + responsive visual suite across desktop, tablet, and mobile.
 - Production deployment configuration for Vercel + Supabase + GitHub Actions CI/CD.
 - **Verification Gate:** Zero failing tests, passing security suite, verified production build & deployment checklist.
+
+---
+
+## Post-Phase 9 Audit Notes & Phase 12 Direct-Gemini Refactoring Backlog
+- **Completed Pre-Phase 10 Reliability Fixes (`2026-12-11`):**
+  - Firecrawl `/v2/scrape`, Groq `json_validate_failed` fallback, shared `relevance-filter.ts`, `amazon_jobs_public` country/pagination/word-boundary adapter, positive listing-specific `HTTP 200` verification (soft-404/closed/generic rejection), Hackathon/Event `searchContext` & city-token deduplication, autonomous YouTube/LinkedIn/Instagram social discovery, and Smart Import `executeRoutedStructuredAi` fallback.
+- **Documented Direct Gemini Dependencies for Phase 12:**
+  - `src/services/ai/assistant.service.ts`
+  - `src/services/ai/document-analysis.service.ts` (multimodal/document analysis)
+  - `src/services/ai/grounding.service.ts` (explicit Google Search Grounding)
+  - `src/services/hackathons/hackathon-intelligence.service.ts` & `src/services/events/event-intelligence.service.ts` (prep/timeline helpers)
+  - `src/services/internships/internship.service.ts` & `src/services/discovery/source-manager.service.ts` (NL config & resume helpers)
+  - `src/services/social/youtube.service.ts` (multimodal YouTube `fileData` analysis)

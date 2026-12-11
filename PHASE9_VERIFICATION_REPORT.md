@@ -68,3 +68,12 @@
 1. **YouTube Quota Accounting Is Locally Estimated (`isUsageEstimated: true`):** YouTube Data API v3 does not return remaining daily project units via API responses; `/settings` displays locally recorded endpoint units (`channels/playlistItems/videos = 1`, `search.list = 100`, `RSS/oEmbed = 0`).
 2. **Gemini Reasoning/Video Free-Tier Pressure:** `gemini-4-hydrogen` & transient `503` overload on `gemini-3.1-flash-lite` occur under free-tier concurrency; OppSync automatically fails over to `gemini-2.5-flash` (for video) and `Groq` (`openai/gpt-oss-20b`) / `Gemini` text models.
 3. **Platform & Phase Boundaries:** Private LinkedIn/Instagram/X scraping remains strictly disabled (relying on public indexed search results + manual paste/poster fallback); unattended background scheduling, notification delivery, and deferred Zyte Scrapy Cloud crawl execution remain scoped to Phase 13 (and Doppler to Phase 12.5).
+
+---
+
+## 5. Post-Phase 9 Functional Audit Closure (`2026-12-11`)
+
+- **Autonomous Social Discovery (`POST /api/v1/social/discover`, `0` followed channels):** Persisted `9` deduplicated rows into `discovery_results` (`domain_type: "social"`), including `4` officially verified LinkedIn discoveries with external official URLs (`https://careers.thalesgroup.com/global/en/job/R0347867/Software-Intern`, `https://careers.adobe.com/us/en/adobe-hackathon`, `https://careers.microsoft.com/students/`, `https://www.hackerearth.com/challenges/competitive/texas-instruments-wise-hackathon/`).
+- **Smart Import (`/api/v1/ai/smart-import`):** Verified `HTTP 201` (`status: "awaiting_review"`, `current_stage: "ready_for_review"`, `url_retrieval_status: "retrieved"`) on `https://careers.thalesgroup.com/global/en/job/R0347867/Software-Intern` with `executeRoutedStructuredAi` fallback enabled across all extraction paths.
+- **Productivity CRUD Smoke Tests:** Verified live `create` (`201`), `update` (`200`), and `delete` (`200`) across Opportunities (`/api/v1/opportunities`), Tasks (`/api/v1/tasks`), Reminders (`/api/v1/reminders`), and Calendar (`/api/v1/calendar`).
+- **Verification Accuracy & Internship Guardrails:** Excluded full-time graduate `University Talent Acquisition` roles from internship classification, and enforced positive listing-specific title + apply/qualification evidence (rejecting soft-404s, closed/expired listings, and generic landing pages) instead of `HTTP 200` alone.

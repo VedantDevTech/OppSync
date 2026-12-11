@@ -21,6 +21,10 @@ import {
   isInternshipCandidateTitle,
   probeCareerSourceWithAdapter,
 } from "@/services/discovery/adapters.service";
+import {
+  filterExtractedCandidateByPreferences,
+  type SourceSearchContext,
+} from "@/services/discovery/relevance-filter";
 import type { CareerProfile, UserProfile } from "@/types/database";
 import type { ExtractedOpportunityCandidate } from "@/types/ai";
 import type { EventPreferencesRecord } from "@/types/events";
@@ -476,7 +480,10 @@ export async function createDynamicCareerSource(
   } | null;
 }> {
   const parsedUrl = validatePublicHttpUrlSyntax(input.url);
-  const canonicalUrl = parsedUrl.toString();
+  if (parsedUrl.pathname === "/") {
+    parsedUrl.pathname = "";
+  }
+  const canonicalUrl = parsedUrl.toString().replace(/\/$/, "");
   const domain = parsedUrl.hostname.toLowerCase();
 
   const fallbackOrg =
@@ -788,9 +795,27 @@ export async function runCareerSourceScan(
   const isEventDomain = source.domain_type === "event";
 
   try {
+    const scanSearchContext: SourceSearchContext = {
+      preferredLocations:
+        source.preferred_locations && source.preferred_locations.length > 0
+          ? source.preferred_locations
+          : searchPrefs?.preferred_locations && searchPrefs.preferred_locations.length > 0
+          ? searchPrefs.preferred_locations
+          : [profile?.city, profile?.country].filter((v): v is string => Boolean(v)),
+      preferredCountries: searchPrefs?.preferred_countries ?? [],
+      preferredRoles:
+        searchPrefs?.preferred_roles && searchPrefs.preferred_roles.length > 0
+          ? searchPrefs.preferred_roles
+          : source.role_keywords ?? [],
+      excludedKeywords: source.excluded_keywords ?? [],
+      monitoringInstructions: source.custom_instructions ?? null,
+      allowRemote: searchPrefs?.allow_remote ?? true,
+    };
+
     const probe = await probeCareerSourceWithAdapter(
       source.canonical_url,
-      source.organization_name
+      source.organization_name,
+      scanSearchContext
     );
 
     const probeFingerprint = computeContentFingerprint(
@@ -893,7 +918,7 @@ export async function runCareerSourceScan(
           recommendedNextAction: "Inspect official listing and confirm eligibility.",
         },
         detailedDescription: raw.descriptionSnippet,
-        officialWebsite: source.canonical_url,
+        officialWebsite: raw.url || source.canonical_url,
         applicationUrl: raw.applicationUrl ?? raw.url,
         sourceUrls: [raw.url],
         eligibility: {
@@ -1003,7 +1028,11 @@ export async function runCareerSourceScan(
     let reviewCount = 0;
 
     for (const c of candidates) {
-      const listingUrl = c.applicationUrl ?? c.sourceUrls[0] ?? source.canonical_url;
+      if (!isEventDomain && !isHackathonDomain) {
+        const check = filterExtractedCandidateByPreferences(c, scanSearchContext);
+        if (!check.accepted) continue;
+      }
+      const listingUrl = c.sourceUrls[0] ?? c.officialWebsite ?? c.applicationUrl ?? source.canonical_url;
       const verification = await verifyExtractedOpportunity({
         supabase,
         userId,

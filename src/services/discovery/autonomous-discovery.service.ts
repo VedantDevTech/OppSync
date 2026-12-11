@@ -216,6 +216,9 @@ export async function runAutonomousInternshipDiscovery(
   candidatesEvaluated: number;
   verifiedOpenAdded: number;
   reviewQueueAdded: number;
+  savedNewCount: number;
+  verifiedCount: number;
+  reviewQueueCount: number;
   groundingUrls: string[];
   discoveryMode: "search_grounded" | "official_sources_fallback";
   limitationNote: string | null;
@@ -268,6 +271,25 @@ export async function runAutonomousInternshipDiscovery(
     queries.unshift(opts.customFocus.trim());
   }
 
+  const searchContext = {
+    preferredLocations:
+      agent?.preferred_locations && agent.preferred_locations.length > 0
+        ? agent.preferred_locations
+        : searchPrefs?.preferred_locations && searchPrefs.preferred_locations.length > 0
+        ? searchPrefs.preferred_locations
+        : [profile?.city, profile?.country].filter((v): v is string => Boolean(v)),
+    preferredCountries: searchPrefs?.preferred_countries ?? [],
+    preferredRoles:
+      agent?.target_roles && agent.target_roles.length > 0
+        ? agent.target_roles
+        : searchPrefs?.preferred_roles && searchPrefs.preferred_roles.length > 0
+        ? searchPrefs.preferred_roles
+        : career?.career_interests ?? [],
+    excludedKeywords: agent?.excluded_keywords ?? [],
+    monitoringInstructions: opts.customFocus ?? agent?.natural_language_prompt ?? null,
+    allowRemote: searchPrefs?.allow_remote ?? true,
+  };
+
   const maxItems = agent?.max_results ?? 12;
   const twoStage = await executeTwoStageDiscovery({
     supabase,
@@ -278,6 +300,7 @@ export async function runAutonomousInternshipDiscovery(
     profileSummary: `Degree: ${career?.degree ?? "Not specified"} (${career?.education_level ?? "Not specified"}), Skills: ${(career?.existing_skills ?? []).map((s) => s.name).join(", ") || "Not specified"}, City/Country: ${[profile?.city, profile?.country].filter(Boolean).join(", ") || "Not specified"}, Preferred Roles: ${agent?.target_roles.join(", ") || searchPrefs?.preferred_roles.join(", ") || career?.career_interests.join(", ") || "Software Engineering"}`,
     availableCategories: ["Internship"],
     maxResults: maxItems,
+    searchContext,
   });
 
   let verifiedOpenAdded = 0;
@@ -285,7 +308,7 @@ export async function runAutonomousInternshipDiscovery(
 
   for (const cand of twoStage.candidates.slice(0, maxItems)) {
     const primaryUrl =
-      cand.applicationUrl ?? cand.officialWebsite ?? cand.sourceUrls[0];
+      cand.sourceUrls[0] ?? cand.officialWebsite ?? cand.applicationUrl;
     if (!primaryUrl || !cand.title) continue;
 
     const verification = await verifyExtractedOpportunity({
@@ -408,6 +431,9 @@ export async function runAutonomousInternshipDiscovery(
     candidatesEvaluated: twoStage.candidates.length,
     verifiedOpenAdded,
     reviewQueueAdded,
+    savedNewCount: verifiedOpenAdded + reviewQueueAdded,
+    verifiedCount: verifiedOpenAdded,
+    reviewQueueCount: reviewQueueAdded,
     groundingUrls: twoStage.groundingUrls,
     discoveryMode: twoStage.discoveryMode,
     limitationNote: twoStage.limitationNote,

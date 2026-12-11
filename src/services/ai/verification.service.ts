@@ -1,7 +1,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { computeContentFingerprint } from "@/lib/ai/security";
+import { extractReadableTextFromHtml, safeFetchPublicWebPage } from "@/lib/security/ssrf";
 import { sanitizeExternalUrl } from "@/lib/utils/dedupe";
 import { runGoogleSearchGroundingCheck } from "@/services/ai/grounding.service";
+import { isGenericLandingPageCandidate } from "@/services/discovery/relevance-filter";
 import type {
   ConflictingFieldItem,
   ExtractedOpportunityCandidate,
@@ -33,6 +35,16 @@ const SUSPICIOUS_SHORTENERS = new Set([
   "shorturl.at",
 ]);
 
+const OFFICIAL_CAREER_HOSTS = new Set([
+  "amazon.jobs",
+  "careers.google.com",
+  "careers.microsoft.com",
+  "jobs.apple.com",
+  "metacareers.com",
+  "boards.greenhouse.io",
+  "jobs.lever.co",
+]);
+
 export function classifySourceUrlType(
   url: string | null,
   organization: string | null
@@ -41,6 +53,7 @@ export function classifySourceUrlType(
   try {
     const host = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
     if (THIRD_PARTY_AGGREGATORS.has(host)) return "third_party";
+    if (OFFICIAL_CAREER_HOSTS.has(host)) return "official";
     if (host.endsWith(".edu") || host.endsWith(".ac.in") || host.endsWith(".gov") || host.endsWith(".org")) {
       return "official";
     }
@@ -201,6 +214,93 @@ export async function verifyExtractedOpportunity(params: {
       if (status !== "suspicious") {
         status = officialDomainVerified ? "partially_verified" : "unverified";
       }
+    }
+  }
+
+  // Deterministic official job-detail page verification requiring positive listing-specific evidence
+  if (
+    primaryUrl &&
+    officialDomainVerified &&
+    status !== "suspicious" &&
+    status !== "officially_verified" &&
+    !isGenericLandingPageCandidate(params.candidate.title, primaryUrl)
+  ) {
+    try {
+      const pageRes = await safeFetchPublicWebPage(primaryUrl, 8_000);
+      if (pageRes.statusCode === 200) {
+        const extractedPage = extractReadableTextFromHtml(pageRes.bodyText);
+        const readable = `${extractedPage.title ?? ""} ${extractedPage.text}`.toLowerCase();
+        const rawLower = pageRes.bodyText.toLowerCase();
+        const combinedLower = `${rawLower.slice(0, 12000)} ${readable.slice(0, 12000)}`;
+
+        const isSoft404 =
+          /\b(page not found|404 not found|we couldn'?t find that page|this page does not exist|error 404)\b/i.test(
+            combinedLower
+          );
+        const isClosedPage =
+          /\b(no longer available|position has been filled|job is closed|applications are closed|no longer accepting applications|this job has expired|registration closed)\b/i.test(
+            combinedLower
+          );
+
+        if (isSoft404) {
+          status = "unverified";
+          registrationStatus = "unknown";
+          summary = "Official URL returned HTTP 200 but appears to be a soft-404 or missing page.";
+        } else if (isClosedPage) {
+          status = "officially_verified";
+          registrationStatus = "closed";
+          summary =
+            "Official career page indicates this position is closed or no longer accepting applications.";
+          evidence.push({
+            field: "officialJobPage",
+            value: primaryUrl,
+            sourceUrl: primaryUrl,
+            sourceType: "official",
+            evidenceExcerpt: "Official job page returned closed/filled notice.",
+            retrievedAt: nowIso,
+            verificationStatus: "verified",
+          });
+        } else {
+          // Require positive listing-specific evidence (title tokens or requisition ID) + active application/role signals
+          const titleTokens = (params.candidate.title ?? "")
+            .toLowerCase()
+            .replace(/[^a-z0-9\s]/g, " ")
+            .split(/\s+/)
+            .filter((t) => t.length >= 4);
+          const matchedTokenCount = titleTokens.filter((t) => combinedLower.includes(t)).length;
+          const hasListingMatch = titleTokens.length === 0 ? false : matchedTokenCount >= Math.min(2, titleTokens.length);
+          const hasPositiveApplySignals =
+            /\b(apply|register|submit application|basic qualifications|preferred qualifications|responsibilities|job description|eligibility|how to apply)\b/i.test(
+              combinedLower
+            );
+
+          if (hasListingMatch && hasPositiveApplySignals) {
+            status = "officially_verified";
+            if (!primaryDeadline || primaryDeadline >= nowIso.slice(0, 10)) {
+              registrationStatus = "open";
+            }
+            summary = primaryDeadline
+              ? `Verified active listing on official career portal (deadline ${primaryDeadline}).`
+              : "Verified active listing on official career portal with matching title and application details.";
+            evidence.push({
+              field: "officialJobPage",
+              value: primaryUrl,
+              sourceUrl: primaryUrl,
+              sourceType: "official",
+              evidenceExcerpt:
+                "Official job detail page matched listing title tokens and active application/qualification sections.",
+              retrievedAt: nowIso,
+              verificationStatus: "verified",
+            });
+          } else {
+            status = "partially_verified";
+            summary =
+              "Official domain returned HTTP 200, but positive listing-specific application evidence could not be confirmed.";
+          }
+        }
+      }
+    } catch {
+      // Preserve partially_verified if official page could not be fetched directly
     }
   }
 

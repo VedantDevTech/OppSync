@@ -94,9 +94,18 @@ export function buildHackathonSearchQueries(params: {
           params.profile?.city,
         ].filter((v): v is string => Boolean(v));
 
+  const dedupedCities: string[] = [];
+  const seenCities = new Set<string>();
+  for (const c of cityList) {
+    const k = c.trim().toLowerCase();
+    if (k && !seenCities.has(k)) {
+      seenCities.add(k);
+      dedupedCities.push(c.trim());
+    }
+  }
   const country =
     params.prefs?.preferred_countries[0] ?? params.profile?.country ?? "";
-  const cityPhrase = cityList.slice(0, 2).join(" OR ");
+  const cityPhrase = dedupedCities.slice(0, 2).join(" OR ");
   const queries: string[] = [];
 
   if (params.focusCategory === "corporate") {
@@ -305,6 +314,27 @@ export async function runAutonomousHackathonDiscovery(
   });
   if (opts.customFocus) queries.unshift(opts.customFocus.trim());
 
+  const searchContext = {
+    preferredLocations:
+      agent?.preferred_locations && agent.preferred_locations.length > 0
+        ? agent.preferred_locations
+        : [
+            prefs?.current_city,
+            ...(prefs?.preferred_cities ?? []),
+            ...(prefs?.preferred_states ?? []),
+            profile?.city,
+            profile?.country,
+          ].filter((v): v is string => Boolean(v)),
+    preferredCountries: prefs?.preferred_countries ?? [],
+    preferredRoles:
+      agent?.target_roles && agent.target_roles.length > 0
+        ? agent.target_roles
+        : prefs?.preferred_themes ?? career?.career_interests ?? [],
+    excludedKeywords: agent?.excluded_keywords ?? [],
+    monitoringInstructions: opts.customFocus ?? agent?.natural_language_prompt ?? null,
+    allowRemote: prefs?.allow_online ?? true,
+  };
+
   const maxItems = agent?.max_results ?? 12;
   const twoStage = await executeTwoStageDiscovery({
     supabase,
@@ -315,6 +345,7 @@ export async function runAutonomousHackathonDiscovery(
     profileSummary: `Degree: ${career?.degree ?? "Not specified"}, Skills: ${(career?.existing_skills ?? []).map((s) => s.name).join(", ") || "Not specified"}, Cities: ${[prefs?.current_city, ...(prefs?.preferred_cities ?? []), profile?.city].filter(Boolean).join(", ") || "Remote / Global"}, Themes: ${agent?.target_roles.join(", ") || prefs?.preferred_themes.join(", ") || "AI, Cloud"}`,
     availableCategories: ["Hackathon", "Competition"],
     maxResults: maxItems,
+    searchContext,
   });
 
   let verifiedOpenAdded = 0;
@@ -322,7 +353,7 @@ export async function runAutonomousHackathonDiscovery(
 
   for (const cand of twoStage.candidates.slice(0, maxItems)) {
     const primaryUrl =
-      cand.applicationUrl ?? cand.officialWebsite ?? cand.sourceUrls[0];
+      cand.sourceUrls[0] ?? cand.officialWebsite ?? cand.applicationUrl;
     if (!primaryUrl || !cand.title) continue;
 
     const verification = await verifyExtractedOpportunity({

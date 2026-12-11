@@ -1092,6 +1092,7 @@ export async function searchYouTubeIntelligent(params: {
   query: string;
   type?: "video" | "channel";
   maxResults?: number;
+  publishedAfter?: string;
 }): Promise<{
   source: "youtube_data_api" | "web_search_fallback" | "cache";
   unitsConsumed: number;
@@ -1151,6 +1152,7 @@ export async function searchYouTubeIntelligent(params: {
       query: params.query,
       type: searchType,
       maxResults: params.maxResults ?? 6,
+      publishedAfter: params.publishedAfter,
     });
     await recordMultiProviderTelemetry({
       supabase: params.supabase,

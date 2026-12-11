@@ -229,22 +229,38 @@ export function EventTrackerClient({
           customFocus: customFocus.trim() || undefined,
           focusCategory: categoryOverride ?? focusCategory,
         }),
+        signal: AbortSignal.timeout(95_000),
       });
-      const json = (await res.json()) as {
-        data?: { candidatesEvaluated: number; verifiedOpenAdded: number; reviewQueueAdded: number };
+      const rawText = await res.text();
+      let json: {
+        data?: { candidatesEvaluated?: number; verifiedOpenAdded?: number; reviewQueueAdded?: number; limitationNote?: string | null };
         error?: string;
-      };
+      } = {};
+      try {
+        json = JSON.parse(rawText);
+      } catch {
+        // Non-JSON error body
+      }
       if (!res.ok) {
         setBanner({
           tone: "error",
-          text: json.error ?? "Discovery could not complete. Check GEMINI_API_KEY configuration.",
+          text: json.error ?? `Event discovery failed (HTTP ${res.status}). Check provider status in API Control Center.`,
         });
         return;
       }
       await refreshBundle();
+      const note = json.data?.limitationNote ? ` (${json.data.limitationNote})` : "";
       setBanner({
         tone: "success",
-        text: `Event discovery evaluated ${json.data?.candidatesEvaluated ?? 0} candidates (${json.data?.verifiedOpenAdded ?? 0} verified open, ${json.data?.reviewQueueAdded ?? 0} in Review Queue).`,
+        text: `Event discovery evaluated ${json.data?.candidatesEvaluated ?? 0} candidates (${json.data?.verifiedOpenAdded ?? 0} verified open, ${json.data?.reviewQueueAdded ?? 0} in Review Queue).${note}`,
+      });
+    } catch (err) {
+      const isTimeout = err instanceof DOMException && err.name === "TimeoutError";
+      setBanner({
+        tone: "error",
+        text: isTimeout
+          ? "Event discovery timed out before completion. Try again or scan an individual source."
+          : "Network error during event discovery. Please confirm the OppSync server is running.",
       });
     } finally {
       setBusyKey(null);

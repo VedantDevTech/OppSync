@@ -213,25 +213,57 @@ export function InternshipTrackerClient({
           agentId: agentId ?? null,
           customFocus: customFocus.trim() || undefined,
         }),
+        signal: AbortSignal.timeout(95_000),
       });
-      const json = (await res.json()) as {
-        data?: { savedNewCount: number; verifiedCount: number; reviewQueueCount: number };
+      const rawText = await res.text();
+      let json: {
+        data?: {
+          savedNewCount?: number;
+          verifiedCount?: number;
+          reviewQueueCount?: number;
+          verifiedOpenAdded?: number;
+          reviewQueueAdded?: number;
+          candidatesEvaluated?: number;
+          limitationNote?: string | null;
+        };
         error?: string;
-      };
+      } = {};
+      try {
+        json = JSON.parse(rawText);
+      } catch {
+        // Non-JSON error body
+      }
       if (!res.ok) {
         setBannerMessage({
           tone: "error",
-          text: json.error ?? "Discovery could not be completed. Check Gemini API configuration.",
+          text:
+            json.error ??
+            `Discovery could not be completed (HTTP ${res.status}). Check provider status in API Control Center.`,
         });
         return;
       }
       await refreshBundle();
+      const savedNew =
+        json.data?.savedNewCount ??
+        ((json.data?.verifiedOpenAdded ?? 0) + (json.data?.reviewQueueAdded ?? 0));
+      const verified = json.data?.verifiedCount ?? json.data?.verifiedOpenAdded ?? 0;
+      const reviewQueue = json.data?.reviewQueueCount ?? json.data?.reviewQueueAdded ?? 0;
+      const note = json.data?.limitationNote ? ` (${json.data.limitationNote})` : "";
       setBannerMessage({
         tone: "success",
-        text: `Autonomous discovery finished: ${json.data?.savedNewCount ?? 0} new results (${json.data?.verifiedCount ?? 0} verified, ${json.data?.reviewQueueCount ?? 0} sent to review queue).`,
+        text:
+          savedNew > 0
+            ? `Autonomous discovery finished: ${savedNew} new results (${verified} verified, ${reviewQueue} sent to review queue).${note}`
+            : `Discovery completed with 0 new internships matching right now (evaluated ${json.data?.candidatesEvaluated ?? 0} candidates).${note}`,
       });
-    } catch {
-      setBannerMessage({ tone: "error", text: "Network error during discovery." });
+    } catch (err) {
+      const isTimeout = err instanceof DOMException && err.name === "TimeoutError";
+      setBannerMessage({
+        tone: "error",
+        text: isTimeout
+          ? "Discovery request timed out before completion. Please try again or scan an individual source."
+          : "Network error during discovery. Please confirm the OppSync server is running.",
+      });
     } finally {
       setBusyKey(null);
     }

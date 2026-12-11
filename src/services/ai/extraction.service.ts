@@ -3,6 +3,7 @@ import { getCapabilitiesForModel } from "@/lib/ai/capabilities";
 import { generateStructuredWithGemini } from "@/lib/ai/gemini-client";
 import { resolveModelForTier } from "@/lib/ai/model-config";
 import { multiOpportunityExtractionSchema } from "@/lib/ai/validation";
+import { executeRoutedStructuredAi } from "@/lib/intelligence/routing/router.service";
 import { buildOpportunityExtractionPrompt } from "@/prompts/opportunity-prompts";
 import type { ExtractedOpportunityCandidate } from "@/types/ai";
 
@@ -54,24 +55,46 @@ export async function extractOpportunitiesFromTextOrUrl(params: {
       groundingUrls: response.groundingUrls,
     };
   } catch (err) {
-    if (!useUrlContext) {
-      throw err;
+    if (useUrlContext) {
+      try {
+        const response = await generateStructuredWithGemini({
+          supabase: params.supabase,
+          userId: params.userId,
+          feature: "text_extraction_fallback",
+          contents: prompt,
+          schema: multiOpportunityExtractionSchema,
+          preferredTier: "balanced",
+          requiredCapabilities: ["textInput", "structuredOutput"],
+          useUrlContext: false,
+        });
+        return {
+          opportunities: response.data.opportunities,
+          modelId: response.modelId,
+          groundingUrls: response.groundingUrls,
+        };
+      } catch {
+        // Fall through to multi-provider routed fallback (Groq -> Gemini)
+      }
     }
-    const response = await generateStructuredWithGemini({
+
+    const routed = await executeRoutedStructuredAi({
       supabase: params.supabase,
       userId: params.userId,
-      feature: "text_extraction_fallback",
-      contents: prompt,
+      feature: "text_extraction_routed_fallback",
+      operation: "structured_ai",
+      moduleName: "smart_import",
+      prompt,
       schema: multiOpportunityExtractionSchema,
-      preferredTier: "balanced",
-      requiredCapabilities: ["textInput", "structuredOutput"],
-      useUrlContext: false,
+      complexity: "routine",
     });
-    return {
-      opportunities: response.data.opportunities,
-      modelId: response.modelId,
-      groundingUrls: response.groundingUrls,
-    };
+    if (routed.status === "success" && routed.data) {
+      return {
+        opportunities: routed.data.opportunities,
+        modelId: `${routed.provider}:${routed.modelId ?? "default"}`,
+        groundingUrls: [],
+      };
+    }
+    throw err;
   }
 }
 

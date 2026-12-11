@@ -4,12 +4,12 @@ import { normalizeProviderHttpError } from "@/lib/intelligence/security/normaliz
 import type { NormalizedProviderResponse, OperationType } from "@/lib/intelligence/types";
 
 const GROQ_PREFERRED_MODELS = [
+  "llama-3.3-70b-versatile",
+  "llama-3.1-8b-instant",
   "openai/gpt-oss-20b",
   "qwen/qwen3.8-27b",
   "openai/gpt-oss-120b",
   "allam-2-7b",
-  "llama-3.3-70b-versatile",
-  "llama-3.1-8b-instant",
 ];
 
 const EXCLUDED_MODEL_KEYWORDS = ["whisper", "guard", "safeguard", "orpheus", "tts"];
@@ -188,7 +188,8 @@ export async function invokeGroqStructured<T>(params: {
     };
   }
 
-  const modelId = selectActiveGroqModel(catalog.models, params.preferredModel);
+  let activeModelId = selectActiveGroqModel(catalog.models, params.preferredModel);
+  let useJsonMode = true;
   const effectiveMaxTokens = Math.max(256, params.maxTokens ?? 1800);
   const sysMsg =
     params.systemPrompt ??
@@ -196,22 +197,26 @@ export async function invokeGroqStructured<T>(params: {
 
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
+      const payload: Record<string, unknown> = {
+        model: activeModelId,
+        temperature: params.temperature ?? 0.1,
+        max_tokens: effectiveMaxTokens,
+        messages: [
+          { role: "system", content: sysMsg },
+          { role: "user", content: params.prompt },
+        ],
+      };
+      if (useJsonMode) {
+        payload.response_format = { type: "json_object" };
+      }
+
       const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${apiKey}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          model: modelId,
-          temperature: params.temperature ?? 0.1,
-          max_tokens: effectiveMaxTokens,
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: sysMsg },
-            { role: "user", content: params.prompt },
-          ],
-        }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(15_000),
       });
 
@@ -223,6 +228,14 @@ export async function invokeGroqStructured<T>(params: {
         ) {
           cachedGroqModels = null;
         }
+        if (attempt === 1 && res.status === 400 && errBody.includes("json_validate_failed")) {
+          // Fallback to non-strict JSON mode (extractJsonBlock + Zod validates strictly)
+          useJsonMode = false;
+          if (catalog.models.includes("llama-3.1-8b-instant")) {
+            activeModelId = "llama-3.1-8b-instant";
+          }
+          continue;
+        }
         const norm = normalizeProviderHttpError({
           provider: "groq",
           status: res.status,
@@ -231,7 +244,7 @@ export async function invokeGroqStructured<T>(params: {
         });
         return {
           provider: "groq",
-          modelId,
+          modelId: activeModelId,
           operation: params.operation,
           queryOrSource: params.operation,
           status: "error",
@@ -275,7 +288,7 @@ export async function invokeGroqStructured<T>(params: {
         if (attempt === 1) continue;
         return {
           provider: "groq",
-          modelId,
+          modelId: activeModelId,
           operation: params.operation,
           queryOrSource: params.operation,
           status: "error",
@@ -293,7 +306,7 @@ export async function invokeGroqStructured<T>(params: {
             isEstimated: true,
           },
           errorCode: "INVALID_STRUCTURED_OUTPUT",
-          errorMessage: `Groq model ${modelId} returned non-JSON or truncated structured output (${json.choices?.[0]?.finish_reason ?? "unknown"}).`,
+          errorMessage: `Groq model ${activeModelId} returned non-JSON or truncated structured output (${json.choices?.[0]?.finish_reason ?? "unknown"}).`,
           httpStatus: 502,
           retryable: false,
           retryAfterSeconds: null,
@@ -308,7 +321,7 @@ export async function invokeGroqStructured<T>(params: {
         if (attempt === 1) continue;
         return {
           provider: "groq",
-          modelId,
+          modelId: activeModelId,
           operation: params.operation,
           queryOrSource: params.operation,
           status: "error",
@@ -337,7 +350,7 @@ export async function invokeGroqStructured<T>(params: {
 
       return {
         provider: "groq",
-        modelId,
+        modelId: activeModelId,
         operation: params.operation,
         queryOrSource: params.operation,
         status: "success",
@@ -367,7 +380,7 @@ export async function invokeGroqStructured<T>(params: {
       const norm = normalizeProviderHttpError({ provider: "groq", err });
       return {
         provider: "groq",
-        modelId,
+        modelId: activeModelId,
         operation: params.operation,
         queryOrSource: params.operation,
         status: "error",
@@ -397,7 +410,7 @@ export async function invokeGroqStructured<T>(params: {
 
   return {
     provider: "groq",
-    modelId,
+    modelId: activeModelId,
     operation: params.operation,
     queryOrSource: params.operation,
     status: "error",

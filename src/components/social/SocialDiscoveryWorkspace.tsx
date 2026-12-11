@@ -505,12 +505,7 @@ export function SocialDiscoveryWorkspace({
       const res = await fetch("/api/v1/social/discover", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          customFocus:
-            domainFilter === "all"
-              ? "tech internships hackathons developer conferences"
-              : `${domainFilter} official announcements`,
-        }),
+        body: JSON.stringify({}),
       });
       const json = (await res.json()) as {
         data?: {
@@ -520,6 +515,11 @@ export function SocialDiscoveryWorkspace({
           searchMode: string;
           providersUsed?: string[];
           limitationNote: string | null;
+          transparency?: {
+            youtube?: { searchResultsRetrieved: number; opportunitiesExtracted: number; officiallyVerified: number };
+            linkedin?: { searchResultsRetrieved: number; opportunitiesExtracted: number; officiallyVerified: number };
+            instagram?: { searchResultsRetrieved: number; opportunitiesExtracted: number; officiallyVerified: number };
+          };
         };
         error?: string;
       };
@@ -528,8 +528,15 @@ export function SocialDiscoveryWorkspace({
         json.data?.providersUsed && json.data.providersUsed.length > 0
           ? ` via ${json.data.providersUsed.join(", ")}`
           : "";
+      const yt = json.data?.transparency?.youtube;
+      const li = json.data?.transparency?.linkedin;
+      const ig = json.data?.transparency?.instagram;
+      const breakdown =
+        yt || li || ig
+          ? ` [YouTube: ${yt?.opportunitiesExtracted ?? 0} from ${yt?.searchResultsRetrieved ?? 0} videos | LinkedIn: ${li?.opportunitiesExtracted ?? 0} from ${li?.searchResultsRetrieved ?? 0} posts | Instagram: ${ig?.opportunitiesExtracted ?? 0} from ${ig?.searchResultsRetrieved ?? 0} posts]`
+          : "";
       setNotice(
-        `Scanned ${json.data?.youtubeChannelsScanned ?? 0} YouTube channel(s) (${json.data?.youtubeVideosAnalyzed ?? 0} analyzed)${provText} -> ${json.data?.itemsSaved ?? 0} deduplicated candidates recorded.${json.data?.limitationNote ? ` ${json.data.limitationNote}` : ""}`
+        `Analyzed ${json.data?.youtubeVideosAnalyzed ?? 0} YouTube video(s) + ${json.data?.youtubeChannelsScanned ?? 0} followed channel(s)${provText} -> ${json.data?.itemsSaved ?? 0} deduplicated candidates recorded.${breakdown}${json.data?.limitationNote ? ` ${json.data.limitationNote}` : ""}`
       );
       await loadBundle();
       onSaved?.();

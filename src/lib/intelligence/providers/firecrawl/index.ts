@@ -75,7 +75,7 @@ export async function scrapeUrlWithFirecrawl(
   }
 
   try {
-    const res = await fetch("https://api.firecrawl.dev/v1/scrape", {
+    const res = await fetch("https://api.firecrawl.dev/v2/scrape", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -100,7 +100,7 @@ export async function scrapeUrlWithFirecrawl(
       });
       return {
         provider: "firecrawl",
-        modelId: "firecrawl_v1_scrape",
+        modelId: "firecrawl_v2_scrape",
         operation: "content_extraction",
         queryOrSource: targetUrl,
         status: "error",
@@ -146,7 +146,7 @@ export async function scrapeUrlWithFirecrawl(
     if (!markdown.trim()) {
       return {
         provider: "firecrawl",
-        modelId: "firecrawl_v1_scrape",
+        modelId: "firecrawl_v2_scrape",
         operation: "content_extraction",
         queryOrSource: targetUrl,
         status: "error",

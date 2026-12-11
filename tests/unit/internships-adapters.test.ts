@@ -10,6 +10,10 @@ import {
   computeNextScheduledScanAt,
   determinePublicationGate,
 } from "@/services/discovery/source-manager.service";
+import {
+  filterExtractedCandidateByPreferences,
+  mapPreferencesToCountryCodes,
+} from "@/services/discovery/relevance-filter";
 import type { InternshipSearchPreferencesRecord } from "@/types/internships";
 
 describe("Phase 6 Source Adapters & Normalization", () => {
@@ -44,6 +48,116 @@ describe("Phase 6 Source Adapters & Normalization", () => {
       adapterName: "generic_html_jsonld",
       sourceType: "company_careers",
     });
+
+    expect(detectPortalAdapter("https://www.amazon.jobs/")).toMatchObject({
+      adapterName: "amazon_jobs_public",
+      sourceType: "company_careers",
+      preferredMethod: "public_ats_api",
+    });
+
+    expect(
+      mapPreferencesToCountryCodes({
+        preferredLocations: ["India", "Bengaluru", "Remote"],
+      })
+    ).toEqual(["IND"]);
+    expect(mapPreferencesToCountryCodes({})).toEqual([]);
+
+    const baseCand = {
+      organization: "Amazon",
+      category: "Internship",
+      subcategory: "Software Development",
+      shortDescription: "Software internship",
+      detailedBrief: {
+        overview: null,
+        eligibilitySummary: null,
+        requiredSkillsSummary: null,
+        benefitsSummary: null,
+        importantDatesSummary: null,
+        applicationProcessSummary: null,
+        importantInstructions: [],
+        recommendedNextAction: null,
+      },
+      detailedDescription: null,
+      officialWebsite: "https://www.amazon.jobs/en/jobs/10498382/sde-intern",
+      applicationUrl: "https://www.amazon.jobs/en/jobs/10498382/sde-intern",
+      sourceUrls: ["https://www.amazon.jobs/en/jobs/10498382/sde-intern"],
+      eligibility: {
+        education: [],
+        degrees: [],
+        graduationYears: [],
+        academicYears: [],
+        eligibleBranches: [],
+        academicScoreRequirement: null,
+        requiredSkills: [],
+        preferredSkills: [],
+        experience: null,
+        locationRestrictions: null,
+        workAuthorization: null,
+        ageRequirement: null,
+        additionalRequirements: [],
+      },
+      importantDates: [],
+      participationMode: "unknown" as const,
+      stipend: null,
+      salary: null,
+      prize: null,
+      registrationFee: null,
+      isFree: null,
+      currency: null,
+      travelSupport: null,
+      accommodationSupport: null,
+      duration: null,
+      teamSize: null,
+      rounds: [],
+      applicationInstructions: [],
+      submissionRequirements: [],
+      contactInfo: null,
+      tags: [],
+      missingFields: [],
+      warnings: [],
+      aiRecommendations: [],
+    };
+    const indiaTechCtx = {
+      preferredLocations: ["India", "Bengaluru", "Remote"],
+      preferredRoles: ["Software Engineering", "AI & Machine Learning"],
+      allowRemote: true,
+    };
+
+    expect(
+      filterExtractedCandidateByPreferences(
+        { ...baseCand, title: "Operations Intern", location: "Frankenthal, DEU" },
+        indiaTechCtx
+      ).accepted
+    ).toBe(false);
+    expect(
+      filterExtractedCandidateByPreferences(
+        { ...baseCand, title: "WHS Intern", location: "Rugby, GBR" },
+        indiaTechCtx
+      ).accepted
+    ).toBe(false);
+    expect(
+      filterExtractedCandidateByPreferences(
+        {
+          ...baseCand,
+          title: "Students - Google Careers",
+          officialWebsite: "https://careers.google.com/students/",
+          applicationUrl: "https://careers.google.com/students/",
+          sourceUrls: ["https://careers.google.com/students/"],
+          location: "India",
+        },
+        indiaTechCtx
+      ).accepted
+    ).toBe(false);
+    expect(
+      filterExtractedCandidateByPreferences(
+        {
+          ...baseCand,
+          title: "Software Engineering Intern",
+          location: "Bengaluru, Karnataka, IND",
+        },
+        indiaTechCtx
+      ).accepted
+    ).toBe(true);
   });
 
   it("extracts Schema.org JobPosting JSON-LD records cleanly", () => {

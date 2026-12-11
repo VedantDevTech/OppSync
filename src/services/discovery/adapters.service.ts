@@ -1,4 +1,11 @@
 import { extractReadableTextFromHtml, safeFetchPublicWebPage } from "@/lib/security/ssrf";
+import {
+  isStrictInternshipTitleOrTag,
+  mapPreferencesToCountryCodes,
+  matchesLocationPreferences,
+  matchesRolePreferences,
+  type SourceSearchContext,
+} from "@/services/discovery/relevance-filter";
 import type { CareerSourceType, SourceRetrievalMethod } from "@/types/internships";
 
 export interface RawDiscoveredListing {
@@ -169,6 +176,13 @@ export function detectPortalAdapter(url: string): {
         adapterName: "workday_portal",
         sourceType: "ats_board",
         preferredMethod: "google_search",
+      };
+    }
+    if (host.includes("amazon.jobs") || host.includes("atoz.amazon")) {
+      return {
+        adapterName: "amazon_jobs_public",
+        sourceType: "company_careers",
+        preferredMethod: "public_ats_api",
       };
     }
     if (host.includes("smartrecruiters.com") || host.includes("ashbyhq.com") || host.includes("icims.com")) {
@@ -465,7 +479,8 @@ export function parseIcsFeedListings(
  */
 export async function probeCareerSourceWithAdapter(
   url: string,
-  organizationName: string
+  organizationName: string,
+  searchContext?: SourceSearchContext
 ): Promise<AdapterProbeResult> {
   const detected = detectPortalAdapter(url);
 
@@ -487,7 +502,6 @@ export async function probeCareerSourceWithAdapter(
             }>;
           };
           const listings: RawDiscoveredListing[] = (parsed.jobs ?? [])
-            .slice(0, 40)
             .map((j) => ({
               externalId: String(j.id),
               title: j.title,
@@ -498,7 +512,13 @@ export async function probeCareerSourceWithAdapter(
               postingDate: j.updated_at ? j.updated_at.slice(0, 10) : null,
               deadlineDate: null,
               descriptionSnippet: null,
-            }));
+            }))
+            .filter(
+              (l) =>
+                matchesLocationPreferences(l.locationText, searchContext) &&
+                matchesRolePreferences(l.title, l.descriptionSnippet, searchContext)
+            )
+            .slice(0, 40);
           return {
             adapterName: detected.adapterName,
             sourceType: "ats_board",
@@ -531,19 +551,26 @@ export async function probeCareerSourceWithAdapter(
             categories?: { location?: string; commitment?: string };
             createdAt?: number;
           }>;
-          const listings: RawDiscoveredListing[] = jobs.slice(0, 40).map((j) => ({
-            externalId: j.id,
-            title: j.text,
-            companyName: organizationName || slug,
-            url: j.hostedUrl,
-            applicationUrl: j.applyUrl ?? j.hostedUrl,
-            locationText: j.categories?.location ?? null,
-            postingDate: j.createdAt
-              ? new Date(j.createdAt).toISOString().slice(0, 10)
-              : null,
-            deadlineDate: null,
-            descriptionSnippet: j.categories?.commitment ?? null,
-          }));
+          const listings: RawDiscoveredListing[] = jobs
+            .map((j) => ({
+              externalId: j.id,
+              title: j.text,
+              companyName: organizationName || slug,
+              url: j.hostedUrl,
+              applicationUrl: j.applyUrl ?? j.hostedUrl,
+              locationText: j.categories?.location ?? null,
+              postingDate: j.createdAt
+                ? new Date(j.createdAt).toISOString().slice(0, 10)
+                : null,
+              deadlineDate: null,
+              descriptionSnippet: j.categories?.commitment ?? null,
+            }))
+            .filter(
+              (l) =>
+                matchesLocationPreferences(l.locationText, searchContext) &&
+                matchesRolePreferences(l.title, l.descriptionSnippet, searchContext)
+            )
+            .slice(0, 40);
           return {
             adapterName: detected.adapterName,
             sourceType: "ats_board",
@@ -557,6 +584,130 @@ export async function probeCareerSourceWithAdapter(
       }
     } catch {
       // Fall through cleanly
+    }
+  }
+
+  // 2b. Try official public Amazon Jobs search JSON endpoint with user-preference filtering & bounded pagination
+  if (detected.adapterName === "amazon_jobs_public") {
+    try {
+      const countryCodes = mapPreferencesToCountryCodes(searchContext);
+      const countryQuery = countryCodes
+        .map((c) => `normalized_country_code[]=${encodeURIComponent(c)}`)
+        .join("&");
+
+      const seenJobs = new Map<string, RawDiscoveredListing>();
+      const queryTerms = ["intern", "internship"];
+
+      for (const baseQuery of queryTerms) {
+        const pageLimit = baseQuery === "intern" ? 2 : 1;
+        for (let page = 0; page < pageLimit; page += 1) {
+          const offset = page * 50;
+          const paramsParts = [
+            `base_query=${encodeURIComponent(baseQuery)}`,
+            `result_limit=50`,
+            `offset=${offset}`,
+          ];
+          if (countryQuery) paramsParts.push(countryQuery);
+          const apiUrl = `https://www.amazon.jobs/en/search.json?${paramsParts.join("&")}`;
+          const res = await safeFetchPublicWebPage(apiUrl, 10_000);
+          if (res.statusCode !== 200) break;
+
+          const parsed = JSON.parse(res.bodyText) as {
+            hits?: number;
+            jobs?: Array<{
+              id?: string | number;
+              id_icims?: string | number;
+              title?: string;
+              company_name?: string;
+              normalized_location?: string;
+              location?: string;
+              job_category?: string;
+              job_schedule_type?: string;
+              job_path?: string;
+              url_next_step?: string;
+              posted_date?: string;
+              description_short?: string;
+              basic_qualifications?: string;
+              preferred_qualifications?: string;
+            }>;
+          };
+
+          const rawJobs = parsed.jobs ?? [];
+          for (const j of rawJobs) {
+            if (!j.title || !j.job_path) continue;
+            const title = j.title.trim();
+            const isInternOrUni =
+              isStrictInternshipTitleOrTag(title) ||
+              (j.job_schedule_type ?? "").toLowerCase().includes("intern");
+
+            if (!isInternOrUni) continue;
+
+            const locText = j.normalized_location ?? j.location ?? null;
+            if (!matchesLocationPreferences(locText, searchContext)) continue;
+            if (
+              !matchesRolePreferences(
+                title,
+                `${j.job_category ?? ""} ${j.description_short ?? ""}`,
+                searchContext
+              )
+            ) {
+              continue;
+            }
+
+            const jobUrl = j.job_path.startsWith("http")
+              ? j.job_path
+              : `https://www.amazon.jobs${j.job_path.startsWith("/") ? "" : "/"}${j.job_path}`;
+            const reqId = String(j.id_icims ?? j.id ?? j.job_path);
+            if (seenJobs.has(reqId)) continue;
+
+            const rawPosted = j.posted_date ? Date.parse(j.posted_date) : NaN;
+            const postingDate = Number.isFinite(rawPosted)
+              ? new Date(rawPosted).toISOString().slice(0, 10)
+              : null;
+            const snippetRaw = j.description_short || j.basic_qualifications || "";
+
+            seenJobs.set(reqId, {
+              externalId: reqId,
+              title,
+              companyName: j.company_name?.trim() || organizationName || "Amazon",
+              url: jobUrl,
+              applicationUrl: j.url_next_step || jobUrl,
+              locationText: locText,
+              postingDate,
+              deadlineDate: null,
+              descriptionSnippet: snippetRaw
+                ? snippetRaw.replace(/\s+/g, " ").trim().slice(0, 500)
+                : null,
+              rawMetadata: {
+                requisitionId: reqId,
+                jobCategory: j.job_category ?? null,
+                basicQualifications: j.basic_qualifications ?? null,
+                preferredQualifications: j.preferred_qualifications ?? null,
+                officialSourceApi: "amazon_jobs_public",
+              },
+            });
+          }
+
+          if (rawJobs.length < 50 || (parsed.hits ?? 0) <= offset + rawJobs.length) {
+            break;
+          }
+        }
+      }
+
+      const listings = [...seenJobs.values()].slice(0, 25);
+      return {
+        adapterName: detected.adapterName,
+        sourceType: "company_careers",
+        retrievalMethod: "public_ats_api",
+        accessible: true,
+        limitationReason: null,
+        listings,
+        pageTextForAi: listings
+          .map((l) => `${l.title} (${l.locationText ?? ""}) - ${l.url}`)
+          .join("\n"),
+      };
+    } catch {
+      // Fall through cleanly to HTML/Search fallback
     }
   }
 
