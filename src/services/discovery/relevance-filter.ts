@@ -205,7 +205,8 @@ export function isExpiredOrClosedCandidate(candidate: {
 
 export function matchesLocationPreferences(
   locationText: string | null | undefined,
-  ctx?: SourceSearchContext
+  ctx?: SourceSearchContext,
+  extraContextText?: string | null
 ): boolean {
   if (!ctx) return true;
   const preferredLocs = [
@@ -218,16 +219,53 @@ export function matchesLocationPreferences(
   if (preferredLocs.length === 0) return true;
 
   const loc = (locationText ?? "").trim().toLowerCase();
-  if (!loc) return true;
-
-  if (loc.includes("remote") && ctx.allowRemote !== false && preferredLocs.some((p) => p.includes("remote"))) {
-    return true;
-  }
-
-  // Direct substring match (also handle Bangalore <-> Bengaluru, Gurgaon <-> Gurugram)
   const normalizedLoc = loc
     .replace(/\bbangalore\b/g, "bengaluru")
     .replace(/\bgurgaon\b/g, "gurugram");
+  const normalizedExtra = (extraContextText ?? "")
+    .toLowerCase()
+    .replace(/\bbangalore\b/g, "bengaluru")
+    .replace(/\bgurgaon\b/g, "gurugram");
+
+  const preferredCodes = mapPreferencesToCountryCodes(ctx);
+
+  // Detect any explicit country mentions in locationText or title/extraContextText
+  const detectCountryCodes = (text: string): string[] => {
+    if (!text.trim()) return [];
+    return COUNTRY_ALIASES.filter((entry) =>
+      entry.tokens.some((tok) =>
+        new RegExp(`\\b${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text)
+      )
+    ).map((e) => e.code);
+  };
+
+  const locCountries = detectCountryCodes(normalizedLoc);
+  const extraCountries = detectCountryCodes(normalizedExtra);
+  const allExplicitCountries = [...new Set([...locCountries, ...extraCountries])];
+
+  // If explicit countries appear (e.g. "Remote, US", "2026 U.S. Summer Internship", "DEU"),
+  // at least one MUST match the user's preferred country codes.
+  if (preferredCodes.length > 0 && allExplicitCountries.length > 0) {
+    if (!allExplicitCountries.some((c) => preferredCodes.includes(c))) {
+      return false;
+    }
+  }
+
+  if (!loc) {
+    // Reject if extraContextText mentions a foreign country and not user's country
+    return true;
+  }
+
+  // Only treat "Remote" as matching when it is not tied to a foreign country and either global/anywhere or remote allowed
+  if (loc.includes("remote")) {
+    if (ctx.allowRemote === false) return false;
+    if (!preferredLocs.some((p) => p.includes("remote"))) return false;
+    if (preferredCodes.length > 0 && allExplicitCountries.length === 0) {
+      // Bare "Remote" without country evidence: only allow if global/worldwide/anywhere is stated
+      return /\b(global|worldwide|anywhere|apac|asia)\b/i.test(`${normalizedLoc} ${normalizedExtra}`);
+    }
+    return true;
+  }
 
   for (const pref of preferredLocs) {
     const normPref = pref
@@ -238,18 +276,8 @@ export function matchesLocationPreferences(
     }
   }
 
-  const preferredCodes = mapPreferencesToCountryCodes(ctx);
-  if (preferredCodes.length > 0) {
-    // Check if the candidate's location explicitly belongs to a country
-    const matchedCodes = COUNTRY_ALIASES.filter((entry) =>
-      entry.tokens.some((tok) =>
-        new RegExp(`\\b${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(normalizedLoc)
-      )
-    ).map((e) => e.code);
-
-    if (matchedCodes.length > 0) {
-      return matchedCodes.some((c) => preferredCodes.includes(c));
-    }
+  if (preferredCodes.length > 0 && locCountries.length > 0) {
+    return locCountries.some((c) => preferredCodes.includes(c));
   }
 
   return true;
@@ -323,7 +351,13 @@ export function filterExtractedCandidateByPreferences(
     return { accepted: false, reason: "Expired or closed opportunity listing." };
   }
 
-  if (!matchesLocationPreferences(candidate.location, ctx)) {
+  if (
+    !matchesLocationPreferences(
+      candidate.location,
+      ctx,
+      `${candidate.title ?? ""} ${candidate.shortDescription ?? ""} ${candidate.officialWebsite ?? ""}`
+    )
+  ) {
     return {
       accepted: false,
       reason: `Location "${candidate.location ?? "unknown"}" does not match preferred locations.`,

@@ -13,6 +13,7 @@ import {
 import {
   filterExtractedCandidateByPreferences,
   mapPreferencesToCountryCodes,
+  matchesLocationPreferences,
 } from "@/services/discovery/relevance-filter";
 import type { InternshipSearchPreferencesRecord } from "@/types/internships";
 
@@ -54,6 +55,36 @@ describe("Phase 6 Source Adapters & Normalization", () => {
       sourceType: "company_careers",
       preferredMethod: "public_ats_api",
     });
+
+    expect(
+      detectPortalAdapter("https://www.google.com/about/careers/applications/jobs/results")
+    ).toMatchObject({
+      adapterName: "google_careers_public",
+      sourceType: "company_careers",
+      preferredMethod: "public_html",
+    });
+
+    expect(
+      matchesLocationPreferences(
+        "Remote",
+        { preferredLocations: ["India", "Remote"], allowRemote: true },
+        "2026 U.S. Summer Internship"
+      )
+    ).toBe(false);
+    expect(
+      matchesLocationPreferences(
+        "Remote",
+        { preferredLocations: ["India", "Remote"], allowRemote: true },
+        "Software Intern"
+      )
+    ).toBe(false);
+    expect(
+      matchesLocationPreferences(
+        "Remote, Worldwide",
+        { preferredLocations: ["India", "Remote"], allowRemote: true },
+        "Software Intern"
+      )
+    ).toBe(true);
 
     expect(
       mapPreferencesToCountryCodes({

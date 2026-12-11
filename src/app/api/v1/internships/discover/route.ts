@@ -7,6 +7,7 @@ import { runAutonomousInternshipDiscovery } from "@/services/discovery/autonomou
 const discoverSchema = z.object({
   agentId: z.string().uuid().optional().nullable(),
   customFocus: z.string().trim().max(300).optional(),
+  mode: z.enum(["my_sources", "autonomous", "all"]).optional(),
 });
 
 export async function POST(request: Request) {

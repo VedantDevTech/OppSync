@@ -185,6 +185,16 @@ export function detectPortalAdapter(url: string): {
         preferredMethod: "public_ats_api",
       };
     }
+    if (
+      host.includes("careers.google.com") ||
+      (host.includes("google.com") && parsed.pathname.toLowerCase().includes("/careers"))
+    ) {
+      return {
+        adapterName: "google_careers_public",
+        sourceType: "company_careers",
+        preferredMethod: "public_html",
+      };
+    }
     if (host.includes("smartrecruiters.com") || host.includes("ashbyhq.com") || host.includes("icims.com")) {
       return {
         adapterName: "ats_limited_portal",
@@ -708,6 +718,107 @@ export async function probeCareerSourceWithAdapter(
       };
     } catch {
       // Fall through cleanly to HTML/Search fallback
+    }
+  }
+
+  // 2c. Try official Google Careers HTML embedded ds:1 structured JSON
+  if (detected.adapterName === "google_careers_public") {
+    try {
+      const countryCodes = mapPreferencesToCountryCodes(searchContext);
+      const codeToGoogleLoc: Record<string, string> = {
+        IND: "India",
+        USA: "United States",
+        GBR: "United Kingdom",
+        DEU: "Germany",
+        CAN: "Canada",
+        SGP: "Singapore",
+      };
+      const locParam = countryCodes[0] ? codeToGoogleLoc[countryCodes[0]] : undefined;
+      const gUrl = new URL("https://www.google.com/about/careers/applications/jobs/results/");
+      gUrl.searchParams.set("q", "intern");
+      if (locParam) gUrl.searchParams.set("location", locParam);
+
+      const res = await safeFetchPublicWebPage(gUrl.toString(), 12_000);
+      if (res.statusCode === 200) {
+        const m = res.bodyText.match(
+          /AF_initDataCallback\(\{key:\s*'ds:1'[^}]*data:([\s\S]*?),\s*sideChannel:/
+        );
+        if (m?.[1]) {
+          const parsed = JSON.parse(m[1]) as [unknown[]?];
+          const rows = Array.isArray(parsed?.[0]) ? (parsed[0] as unknown[][]) : [];
+          const listings: RawDiscoveredListing[] = [];
+
+          for (const j of rows) {
+            const jobId = typeof j[0] === "string" ? j[0] : String(j[0] ?? "");
+            const title = typeof j[1] === "string" ? j[1].trim() : "";
+            const applyUrl = typeof j[2] === "string" ? j[2] : null;
+            if (!jobId || !title || !isStrictInternshipTitleOrTag(title)) continue;
+
+            const locsArr = Array.isArray(j[9]) ? (j[9] as unknown[][]) : [];
+            const locText =
+              locsArr
+                .map((l) => (typeof l[0] === "string" ? l[0] : ""))
+                .filter(Boolean)
+                .join(" | ") || null;
+
+            if (!matchesLocationPreferences(locText, searchContext, title)) continue;
+            if (!matchesRolePreferences(title, null, searchContext)) continue;
+
+            const slug = title
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, "-")
+              .replace(/^-|-$/g, "")
+              .slice(0, 70);
+            const detailUrl = `https://www.google.com/about/careers/applications/jobs/results/${jobId}-${slug}`;
+
+            const qualHtml =
+              Array.isArray(j[4]) && typeof j[4][1] === "string" ? j[4][1] : "";
+            const descHtml =
+              Array.isArray(j[3]) && typeof j[3][1] === "string" ? j[3][1] : "";
+            const stripTags = (s: string) =>
+              s.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+            const qualText = stripTags(qualHtml);
+            const descText = stripTags(descHtml);
+
+            const epochSec =
+              Array.isArray(j[12]) && typeof j[12][0] === "number" ? j[12][0] : null;
+            const postingDate = epochSec
+              ? new Date(epochSec * 1000).toISOString().slice(0, 10)
+              : null;
+
+            listings.push({
+              externalId: jobId,
+              title,
+              companyName: typeof j[7] === "string" ? j[7] : organizationName || "Google",
+              url: detailUrl,
+              applicationUrl: applyUrl ?? detailUrl,
+              locationText: locText,
+              postingDate,
+              deadlineDate: null,
+              descriptionSnippet: (descText || qualText).slice(0, 500) || null,
+              rawMetadata: {
+                requisitionId: jobId,
+                basicQualifications: qualText.slice(0, 800) || null,
+                officialSourceApi: "google_careers_public",
+              },
+            });
+          }
+
+          return {
+            adapterName: detected.adapterName,
+            sourceType: "company_careers",
+            retrievalMethod: "public_html",
+            accessible: true,
+            limitationReason: null,
+            listings: listings.slice(0, 25),
+            pageTextForAi: listings
+              .map((l) => `${l.title} (${l.locationText ?? ""}) - ${l.url}`)
+              .join("\n"),
+          };
+        }
+      }
+    } catch {
+      // Fall through cleanly
     }
   }
 

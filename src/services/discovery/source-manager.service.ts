@@ -586,7 +586,7 @@ Return validated JSON config filters ONLY. Never include code or scripts.`;
       if (!input.excludedKeywords && aiData.excludedKeywords.length > 0) {
         excludedKeywords = aiData.excludedKeywords;
       }
-      if (!input.preferredLocations && aiData.preferredLocations.length > 0) {
+      if (!input.preferredLocations && input.customInstructions && aiData.preferredLocations.length > 0) {
         preferredLocations = aiData.preferredLocations;
       }
       if (aiData.relevantListingUrls.length > 0) {

@@ -56,6 +56,7 @@ export async function executeTwoStageDiscovery(params: {
   availableCategories: string[];
   maxResults: number;
   searchContext?: SourceSearchContext;
+  mode?: "my_sources" | "autonomous" | "all";
 }): Promise<TwoStageDiscoveryOutput> {
   const stage1Prompt = `Search Google for real, currently open official ${params.domain} opportunities matching:
 ${params.queries.map((q) => `- ${q}`).join("\n")}
@@ -113,151 +114,183 @@ List ONLY genuine opportunity titles and exact official website/application URLs
       ? "event"
       : "manual";
 
-  // Stage 1A: Always scan user's active official discovery_sources (deterministic ATS/API/RSS/HTML first, 0 AI tokens)
-  const { data: userSources } = await params.supabase
-    .from("discovery_sources")
-    .select("*")
-    .eq("user_id", params.userId)
-    .eq("domain_type", params.domain)
-    .in("status", ["active", "healthy", "limited_access"])
-    .limit(5);
+  const runMySources = params.mode !== "autonomous";
+  const runAutonomous = params.mode !== "my_sources";
 
+  // Stage 1A: Scan user's active official discovery_sources (My Sources mode or combined)
   const directCandidates: ExtractedOpportunityCandidate[] = [];
   const fallbackTexts: string[] = [];
   let sourcesChecked = 0;
   let sourcesFailed = 0;
 
-  for (const src of userSources ?? []) {
-    const srcUrl = src.canonical_url as string;
-    const orgName = src.organization_name as string;
-    const srcPrefs: SourceSearchContext = {
-      preferredLocations:
-        Array.isArray(src.preferred_locations) && src.preferred_locations.length > 0
-          ? (src.preferred_locations as string[])
-          : params.searchContext?.preferredLocations,
-      preferredCountries: params.searchContext?.preferredCountries,
-      preferredRoles:
-        Array.isArray(src.role_keywords) && src.role_keywords.length > 0 && params.searchContext?.preferredRoles?.length
-          ? params.searchContext.preferredRoles
-          : params.searchContext?.preferredRoles ?? (Array.isArray(src.role_keywords) ? (src.role_keywords as string[]) : undefined),
-      excludedKeywords:
-        params.searchContext?.excludedKeywords ??
-        (Array.isArray(src.excluded_keywords) ? (src.excluded_keywords as string[]) : undefined),
-      monitoringInstructions:
-        typeof src.custom_instructions === "string"
-          ? src.custom_instructions
-          : typeof src.monitoring_instructions === "string"
-          ? src.monitoring_instructions
-          : params.searchContext?.monitoringInstructions ?? null,
-      allowRemote: params.searchContext?.allowRemote,
-    };
+  if (runMySources) {
+    const { data: userSources } = await params.supabase
+      .from("discovery_sources")
+      .select("*")
+      .eq("user_id", params.userId)
+      .eq("domain_type", params.domain)
+      .in("status", ["active", "healthy", "limited_access"])
+      .limit(8);
 
-    sourcesChecked += 1;
-    try {
-      validatePublicHttpUrlSyntax(srcUrl);
-      const probe = await probeCareerSourceWithAdapter(srcUrl, orgName, srcPrefs);
-      if (!probe.accessible && probe.listings.length === 0 && probe.pageTextForAi.length < 160) {
+    for (const src of userSources ?? []) {
+      const srcUrl = src.canonical_url as string;
+      const orgName = src.organization_name as string;
+      const srcPrefs: SourceSearchContext = {
+        preferredLocations:
+          params.searchContext?.preferredLocations && params.searchContext.preferredLocations.length > 0
+            ? params.searchContext.preferredLocations
+            : Array.isArray(src.preferred_locations)
+            ? (src.preferred_locations as string[])
+            : undefined,
+        preferredCountries: params.searchContext?.preferredCountries,
+        preferredRoles:
+          Array.isArray(src.role_keywords) && src.role_keywords.length > 0 && params.searchContext?.preferredRoles?.length
+            ? params.searchContext.preferredRoles
+            : params.searchContext?.preferredRoles ?? (Array.isArray(src.role_keywords) ? (src.role_keywords as string[]) : undefined),
+        excludedKeywords:
+          params.searchContext?.excludedKeywords ??
+          (Array.isArray(src.excluded_keywords) ? (src.excluded_keywords as string[]) : undefined),
+        monitoringInstructions:
+          typeof src.custom_instructions === "string"
+            ? src.custom_instructions
+            : typeof src.monitoring_instructions === "string"
+            ? src.monitoring_instructions
+            : params.searchContext?.monitoringInstructions ?? null,
+        allowRemote: params.searchContext?.allowRemote,
+      };
+
+      sourcesChecked += 1;
+      try {
+        validatePublicHttpUrlSyntax(srcUrl);
+        const probe = await probeCareerSourceWithAdapter(srcUrl, orgName, srcPrefs);
+        if (!probe.accessible && probe.listings.length === 0 && probe.pageTextForAi.length < 160) {
+          sourcesFailed += 1;
+        }
+        for (const item of probe.listings.slice(0, 12)) {
+          if (knownUrls.has(item.url)) continue;
+          knownUrls.add(item.url);
+          const rawMeta = (item.rawMetadata ?? {}) as Record<string, unknown>;
+          const reqId = typeof rawMeta.requisitionId === "string" ? rawMeta.requisitionId : item.externalId;
+          const basicQuals = typeof rawMeta.basicQualifications === "string" ? rawMeta.basicQualifications : null;
+          const prefQuals = typeof rawMeta.preferredQualifications === "string" ? rawMeta.preferredQualifications : null;
+
+          directCandidates.push({
+            title: item.title,
+            organization: item.companyName || orgName,
+            category: params.availableCategories[0] ?? "Opportunity",
+            subcategory:
+              typeof rawMeta.jobCategory === "string" && rawMeta.jobCategory
+                ? rawMeta.jobCategory
+                : params.availableCategories[0] ?? "Opportunity",
+            shortDescription: `${item.title} at ${item.companyName || orgName}${item.locationText ? ` (${item.locationText})` : ""}.`,
+            detailedBrief: {
+              overview: item.descriptionSnippet,
+              eligibilitySummary: basicQuals,
+              requiredSkillsSummary: prefQuals ?? basicQuals,
+              benefitsSummary: null,
+              importantDatesSummary: item.deadlineDate ?? (item.postingDate ? `Posted ${item.postingDate}` : "Rolling / Open"),
+              applicationProcessSummary: null,
+              importantInstructions: reqId ? [`Requisition ID: ${reqId}`] : [],
+              recommendedNextAction: "Review official qualification requirements and apply on the official career portal.",
+            },
+            detailedDescription: [item.descriptionSnippet, basicQuals, prefQuals].filter(Boolean).join("\n\n") || null,
+            officialWebsite: item.url,
+            applicationUrl: item.applicationUrl ?? item.url,
+            sourceUrls: [item.url],
+            eligibility: {
+              education: [],
+              degrees: [],
+              graduationYears: [],
+              academicYears: [],
+              eligibleBranches: [],
+              academicScoreRequirement: null,
+              requiredSkills: [],
+              preferredSkills: [],
+              experience: null,
+              locationRestrictions: item.locationText,
+              workAuthorization: null,
+              ageRequirement: null,
+              additionalRequirements: basicQuals ? [basicQuals.slice(0, 300)] : [],
+            },
+            importantDates: item.deadlineDate
+              ? [
+                  {
+                    kind: "application_deadline",
+                    label: "Deadline",
+                    date: item.deadlineDate,
+                    dateTimeIso: null,
+                    precision: "date",
+                    timezone: "UTC",
+                    confidence: "high",
+                    evidenceExcerpt: "Structured source listing",
+                  },
+                ]
+              : [],
+            location: item.locationText,
+            participationMode: "unknown",
+            stipend: null,
+            salary: null,
+            prize: null,
+            registrationFee: null,
+            isFree: null,
+            currency: null,
+            travelSupport: null,
+            accommodationSupport: null,
+            duration: null,
+            teamSize: null,
+            rounds: [],
+            applicationInstructions: [],
+            submissionRequirements: [],
+            contactInfo: null,
+            tags: [params.domain, orgName, ...(reqId ? [`req:${reqId}`] : [])],
+            missingFields: item.deadlineDate ? [] : ["deadline"],
+            warnings: [],
+            aiRecommendations: [],
+          });
+        }
+        if (probe.listings.length === 0 && probe.pageTextForAi.length >= 160) {
+          fallbackTexts.push(`Source ${orgName} (${srcUrl}):\n${probe.pageTextForAi.slice(0, 3500)}`);
+        }
+      } catch {
         sourcesFailed += 1;
       }
-      for (const item of probe.listings.slice(0, 12)) {
-        if (knownUrls.has(item.url)) continue;
-        knownUrls.add(item.url);
-        const rawMeta = (item.rawMetadata ?? {}) as Record<string, unknown>;
-        const reqId = typeof rawMeta.requisitionId === "string" ? rawMeta.requisitionId : item.externalId;
-        const basicQuals = typeof rawMeta.basicQualifications === "string" ? rawMeta.basicQualifications : null;
-        const prefQuals = typeof rawMeta.preferredQualifications === "string" ? rawMeta.preferredQualifications : null;
-
-        directCandidates.push({
-          title: item.title,
-          organization: item.companyName || orgName,
-          category: params.availableCategories[0] ?? "Opportunity",
-          subcategory:
-            typeof rawMeta.jobCategory === "string" && rawMeta.jobCategory
-              ? rawMeta.jobCategory
-              : params.availableCategories[0] ?? "Opportunity",
-          shortDescription: `${item.title} at ${item.companyName || orgName}${item.locationText ? ` (${item.locationText})` : ""}.`,
-          detailedBrief: {
-            overview: item.descriptionSnippet,
-            eligibilitySummary: basicQuals,
-            requiredSkillsSummary: prefQuals ?? basicQuals,
-            benefitsSummary: null,
-            importantDatesSummary: item.deadlineDate ?? (item.postingDate ? `Posted ${item.postingDate}` : "Rolling / Open"),
-            applicationProcessSummary: null,
-            importantInstructions: reqId ? [`Requisition ID: ${reqId}`] : [],
-            recommendedNextAction: "Review official qualification requirements and apply on the official career portal.",
-          },
-          detailedDescription: [item.descriptionSnippet, basicQuals, prefQuals].filter(Boolean).join("\n\n") || null,
-          officialWebsite: item.url,
-          applicationUrl: item.applicationUrl ?? item.url,
-          sourceUrls: [item.url],
-          eligibility: {
-            education: [],
-            degrees: [],
-            graduationYears: [],
-            academicYears: [],
-            eligibleBranches: [],
-            academicScoreRequirement: null,
-            requiredSkills: [],
-            preferredSkills: [],
-            experience: null,
-            locationRestrictions: item.locationText,
-            workAuthorization: null,
-            ageRequirement: null,
-            additionalRequirements: basicQuals ? [basicQuals.slice(0, 300)] : [],
-          },
-          importantDates: item.deadlineDate
-            ? [
-                {
-                  kind: "application_deadline",
-                  label: "Deadline",
-                  date: item.deadlineDate,
-                  dateTimeIso: null,
-                  precision: "date",
-                  timezone: "UTC",
-                  confidence: "high",
-                  evidenceExcerpt: "Structured source listing",
-                },
-              ]
-            : [],
-          location: item.locationText,
-          participationMode: "unknown",
-          stipend: null,
-          salary: null,
-          prize: null,
-          registrationFee: null,
-          isFree: null,
-          currency: null,
-          travelSupport: null,
-          accommodationSupport: null,
-          duration: null,
-          teamSize: null,
-          rounds: [],
-          applicationInstructions: [],
-          submissionRequirements: [],
-          contactInfo: null,
-          tags: [params.domain, orgName, ...(reqId ? [`req:${reqId}`] : [])],
-          missingFields: item.deadlineDate ? [] : ["deadline"],
-          warnings: [],
-          aiRecommendations: [],
-        });
-      }
-      if (probe.listings.length === 0 && probe.pageTextForAi.length >= 160) {
-        fallbackTexts.push(`Source ${orgName} (${srcUrl}):\n${probe.pageTextForAi.slice(0, 3500)}`);
-      }
-    } catch {
-      sourcesFailed += 1;
     }
   }
 
-  // Stage 1B: Multi-provider search (Tavily -> Exa -> Serper) for broader autonomous discovery
-  const routedSearch = await executeRoutedSearch({
-    supabase: params.supabase,
-    userId: params.userId,
-    query: params.queries[0] ?? `${params.domain} official opportunities`,
-    intent: params.domain === "internship" ? "general" : params.domain === "hackathon" ? "targeted" : "semantic",
-    module: searchModuleMap,
-    maxResults: Math.min(6, Math.max(4, params.maxResults)),
-  });
+  // Stage 1B: Multi-provider search (Autonomous mode ONLY — never silently substitutes for failed My Sources)
+  let routedSearch: Awaited<ReturnType<typeof executeRoutedSearch>> = {
+    providerUsed: "cache",
+    cacheHit: false,
+    items: [],
+    sourceUrls: [],
+    errors: [],
+  };
+
+  if (runAutonomous) {
+    routedSearch = await executeRoutedSearch({
+      supabase: params.supabase,
+      userId: params.userId,
+      query: params.queries[0] ?? `${params.domain} official opportunities`,
+      intent: params.domain === "internship" ? "general" : params.domain === "hackathon" ? "targeted" : "semantic",
+      module: searchModuleMap,
+      maxResults: Math.min(6, Math.max(4, params.maxResults)),
+      freshnessDays: 45,
+    });
+  } else {
+    discoveryMode = "official_sources_fallback";
+    if (sourcesChecked === 0) {
+      limitationNote = "No active sources configured in My Sources.";
+    } else if (sourcesFailed === sourcesChecked && directCandidates.length === 0) {
+      throw new AiError(
+        "URL_INACCESSIBLE",
+        "All selected user career sources failed to load or returned no accessible data.",
+        502,
+        true
+      );
+    } else if (sourcesFailed > 0) {
+      limitationNote = `${sourcesFailed} of ${sourcesChecked} selected career source(s) could not be reached; showing only verified results from accessible sources.`;
+    }
+  }
 
   if (routedSearch.items.length > 0) {
     groundingModelUsed = String(routedSearch.providerUsed);

@@ -40,8 +40,10 @@ import {
   probeCareerSourceWithAdapter,
 } from "@/services/discovery/adapters.service";
 import {
+  filterExtractedCandidateByPreferences,
   isExpiredOrClosedCandidate,
   isGenericLandingPageCandidate,
+  type SourceSearchContext,
 } from "@/services/discovery/relevance-filter";
 import {
   extractOpportunitiesFromYouTubeVideo,
@@ -288,6 +290,7 @@ export async function persistCrossVerifiedSocialCandidate(params: {
   domainHint?: string;
   profile: UserProfile | null;
   career: CareerProfile | null;
+  searchContext?: SourceSearchContext;
 }): Promise<SocialDiscoveryResultRecord | null> {
   const nowIso = new Date().toISOString();
   const initialUrl =
@@ -297,6 +300,20 @@ export async function persistCrossVerifiedSocialCandidate(params: {
 
   if (isGenericLandingPageCandidate(params.candidate.title, initialUrl)) {
     return null;
+  }
+
+  if (params.searchContext) {
+    const inferred = inferDomainFocusFromCandidate(params.candidate, params.domainHint);
+    const domainForFilter: "internship" | "hackathon" | "event" =
+      inferred === "hackathon" ? "hackathon" : inferred === "event" ? "event" : "internship";
+    const prefCheck = filterExtractedCandidateByPreferences(
+      params.candidate,
+      params.searchContext,
+      domainForFilter
+    );
+    if (!prefCheck.accepted) {
+      return null;
+    }
   }
 
   // If social post lacks an external official application link, run a bounded official-link lookup
@@ -1371,6 +1388,18 @@ export async function runAutonomousSocialDiscovery(
       career?.career_interests?.slice(0, 2).join(" ") ||
       "software engineering";
 
+    const socialSearchContext: SourceSearchContext = {
+      preferredLocations:
+        searchPrefsData?.preferred_locations && searchPrefsData.preferred_locations.length > 0
+          ? searchPrefsData.preferred_locations
+          : [profile?.city, profile?.country].filter((v): v is string => Boolean(v)),
+      preferredRoles:
+        searchPrefsData?.preferred_roles && searchPrefsData.preferred_roles.length > 0
+          ? searchPrefsData.preferred_roles
+          : career?.career_interests ?? [],
+      allowRemote: true,
+    };
+
     const { data: channels } = await supabase
       .from("youtube_channels")
       .select("id, status, priority_level")
@@ -1513,6 +1542,7 @@ export async function runAutonomousSocialDiscovery(
             sourceTimestamp: opp.sourceUrls[0] ?? null,
             profile,
             career,
+            searchContext: socialSearchContext,
           });
           if (saved) {
             itemsSaved += 1;
@@ -1635,6 +1665,7 @@ export async function runAutonomousSocialDiscovery(
             sourceId: src.id,
             profile,
             career,
+            searchContext: socialSearchContext,
           });
           if (saved) itemsSaved += 1;
         }

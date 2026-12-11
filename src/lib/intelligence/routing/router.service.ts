@@ -80,6 +80,7 @@ export async function executeRoutedSearch(params: {
   includeDomains?: string[];
   maxResults?: number;
   bypassCache?: boolean;
+  freshnessDays?: number;
 }): Promise<{
   providerUsed: ProviderName | "cache";
   cacheHit: boolean;
@@ -155,6 +156,7 @@ export async function executeRoutedSearch(params: {
         searchDepth: "basic",
         maxResults: params.maxResults ?? 6,
         includeDomains: params.includeDomains,
+        days: params.freshnessDays ?? 45,
       });
     } else if (provider === "exa") {
       res = await searchWithExa({

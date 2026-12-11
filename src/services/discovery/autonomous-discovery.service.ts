@@ -210,6 +210,7 @@ export async function runAutonomousInternshipDiscovery(
   opts: {
     agentId?: string | null;
     customFocus?: string;
+    mode?: "my_sources" | "autonomous" | "all";
   } = {}
 ): Promise<{
   queriesExecuted: string[];
@@ -301,6 +302,7 @@ export async function runAutonomousInternshipDiscovery(
     availableCategories: ["Internship"],
     maxResults: maxItems,
     searchContext,
+    mode: opts.mode ?? "all",
   });
 
   let verifiedOpenAdded = 0;

@@ -202,8 +202,17 @@ export function InternshipTrackerClient({
     router.replace(`/internships?section=${sectionId}`, { scroll: false });
   }
 
-  async function handleRunAutonomousDiscovery(agentId?: string) {
-    setBusyKey(agentId ? `agent_run_${agentId}` : "discover_now");
+  async function handleRunAutonomousDiscovery(
+    agentId?: string,
+    mode: "my_sources" | "autonomous" | "all" = "autonomous"
+  ) {
+    setBusyKey(
+      agentId
+        ? `agent_run_${agentId}`
+        : mode === "my_sources"
+        ? "scan_my_sources"
+        : "discover_now"
+    );
     setBannerMessage(null);
     try {
       const res = await fetch("/api/v1/internships/discover", {
@@ -212,6 +221,7 @@ export function InternshipTrackerClient({
         body: JSON.stringify({
           agentId: agentId ?? null,
           customFocus: customFocus.trim() || undefined,
+          mode,
         }),
         signal: AbortSignal.timeout(95_000),
       });
@@ -605,9 +615,22 @@ export function InternshipTrackerClient({
             Smart Import
           </Button>
           <Button
+            variant="outline"
             size="sm"
-            onClick={() => void handleRunAutonomousDiscovery()}
-            disabled={busyKey === "discover_now"}
+            onClick={() => void handleRunAutonomousDiscovery(undefined, "my_sources")}
+            disabled={busyKey === "scan_my_sources" || busyKey === "discover_now"}
+          >
+            {busyKey === "scan_my_sources" ? (
+              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Globe className="mr-1.5 h-3.5 w-3.5" />
+            )}
+            Scan My Sources
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => void handleRunAutonomousDiscovery(undefined, "autonomous")}
+            disabled={busyKey === "discover_now" || busyKey === "scan_my_sources"}
           >
             {busyKey === "discover_now" ? (
               <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
