@@ -123,11 +123,22 @@ export function evaluateEligibilityAgainstProfile(
           explanation: `Mandatory degree mismatch: opportunity requires ${reqText}, whereas your profile lists ${userDeg}.`,
         });
       } else {
-        const hit = degreeReqs.some(
-          (d) =>
-            normUser.includes(d.toLowerCase()) ||
-            d.toLowerCase().includes(career?.degree?.toLowerCase() ?? "__none__")
-        );
+      const hit = degreeReqs.some((d) => {
+        const dl = d.toLowerCase();
+        if (normUser.includes(dl) || dl.includes(career?.degree?.toLowerCase() ?? "__none__")) {
+          return true;
+        }
+        if (userIsUndergrad && /\b(bachelor|b\.?tech|b\.?e\.?|b\.?sc|bs|bca|undergraduate)\b/i.test(dl)) {
+          return true;
+        }
+        if (userIsMasters && /\b(master|m\.?tech|m\.?s\.?|ms|mca|mba|postgraduate)\b/i.test(dl)) {
+          return true;
+        }
+        if (userIsPhd && /\b(phd|ph\.d\.|doctorate|doctoral)\b/i.test(dl)) {
+          return true;
+        }
+        return false;
+      });
         if (!hit) hasUnclearOrMissing = true;
         reasons.push({
           criterion: "Degree & Education",
@@ -187,7 +198,84 @@ export function evaluateEligibilityAgainstProfile(
     }
   }
 
-  // 4. Work authorization (always needs confirmation unless explicit)
+  // 4. Academic year, branch, and academic score mandatory checks
+  if (elig.academicYears.length > 0) {
+    const reqYears = elig.academicYears.join(", ");
+    const careerExtra = career as unknown as Record<string, unknown> | null;
+    const userYear = String(
+      careerExtra?.current_academic_year ?? careerExtra?.year_of_study ?? ""
+    ).trim();
+    if (userYear) {
+      const normUserYear = userYear.toLowerCase();
+      const hit = elig.academicYears.some(
+        (y) => normUserYear.includes(y.toLowerCase()) || y.toLowerCase().includes(normUserYear)
+      );
+      if (!hit) hasHardMismatch = true;
+      reasons.push({
+        criterion: "Academic Year",
+        requirement: reqYears,
+        userValue: userYear,
+        outcome: hit ? "matches" : "mismatch",
+        explanation: hit
+          ? `Your academic year (${userYear}) matches ${reqYears}.`
+          : `Mandatory academic year mismatch: requires ${reqYears}, profile lists ${userYear}.`,
+      });
+    } else {
+      hasUnclearOrMissing = true;
+      reasons.push({
+        criterion: "Academic Year",
+        requirement: reqYears,
+        userValue: null,
+        outcome: "needs_confirmation",
+        explanation: `Requires academic year (${reqYears}). Add your current academic year in Profile.`,
+      });
+    }
+  }
+
+  if (elig.eligibleBranches.length > 0) {
+    const reqBranches = elig.eligibleBranches.join(", ");
+    const careerExtraBr = career as unknown as Record<string, unknown> | null;
+    const userBranch = [
+      typeof careerExtraBr?.branch === "string" ? careerExtraBr.branch : null,
+      typeof careerExtraBr?.field_of_study === "string" ? careerExtraBr.field_of_study : null,
+      career?.degree,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+    if (userBranch) {
+      const normUserBr = userBranch.toLowerCase();
+      const cseAliases = ["computer science", "cse", "cs", "it", "information technology", "software"];
+      const userIsCse = cseAliases.some((a) => normUserBr.includes(a));
+      const hit = elig.eligibleBranches.some((b) => {
+        const bl = b.toLowerCase();
+        if (normUserBr.includes(bl) || bl.includes(normUserBr)) return true;
+        if (userIsCse && cseAliases.some((a) => bl.includes(a))) return true;
+        return false;
+      });
+      if (!hit) hasHardMismatch = true;
+      reasons.push({
+        criterion: "Branch / Major",
+        requirement: reqBranches,
+        userValue: userBranch,
+        outcome: hit ? "matches" : "mismatch",
+        explanation: hit
+          ? `Your branch (${userBranch}) matches ${reqBranches}.`
+          : `Mandatory branch mismatch: requires ${reqBranches}, profile lists ${userBranch}.`,
+      });
+    } else {
+      hasUnclearOrMissing = true;
+      reasons.push({
+        criterion: "Branch / Major",
+        requirement: reqBranches,
+        userValue: null,
+        outcome: "needs_confirmation",
+        explanation: `Requires branch (${reqBranches}). Update your branch in Profile.`,
+      });
+    }
+  }
+
+  // 5. Work authorization (always needs confirmation unless explicit)
   if (elig.workAuthorization) {
     hasUnclearOrMissing = true;
     reasons.push({

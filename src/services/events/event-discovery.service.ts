@@ -284,6 +284,8 @@ export async function runAutonomousEventDiscovery(
   savedNewCount: number;
   verifiedCount: number;
   reviewQueueCount: number;
+  updatedCount: number;
+  persistenceFailures: number;
   groundingUrls: string[];
   discoveryMode: "search_grounded" | "official_sources_fallback";
   limitationNote: string | null;
@@ -362,6 +364,8 @@ export async function runAutonomousEventDiscovery(
 
   let verifiedOpenAdded = 0;
   let reviewQueueAdded = 0;
+  let updatedCount = 0;
+  let persistenceFailures = 0;
 
   for (const cand of twoStage.candidates.slice(0, maxItems)) {
     const primaryUrl =
@@ -380,9 +384,7 @@ export async function runAutonomousEventDiscovery(
     const skillMatch = evaluateSkillMatch(cand, career);
     const deadlineItem = cand.importantDates.find(
       (d) =>
-        d.kind === "application_deadline" ||
-        d.kind === "event_start" ||
-        d.kind === "submission_deadline"
+        d.kind === "application_deadline" || d.kind === "submission_deadline"
     );
     const deadlineDate = deadlineItem?.date ?? null;
 
@@ -416,9 +418,6 @@ export async function runAutonomousEventDiscovery(
       gate = "waitlist" as typeof gate;
     }
 
-    if (gate === "verified_open") verifiedOpenAdded += 1;
-    else if (gate === "review_queue") reviewQueueAdded += 1;
-
     const fp = computeContentFingerprint(
       JSON.stringify({
         title: cand.title,
@@ -428,7 +427,15 @@ export async function runAutonomousEventDiscovery(
       })
     );
 
-    const { data: saved } = await supabase
+    const { data: existingRow } = await supabase
+      .from("discovery_results")
+      .select("id")
+      .eq("user_id", userId)
+      .eq("domain_type", "event")
+      .eq("canonical_url", primaryUrl)
+      .maybeSingle();
+
+    const { data: saved, error: saveError } = await supabase
       .from("discovery_results")
       .upsert(
         {
@@ -472,13 +479,26 @@ export async function runAutonomousEventDiscovery(
           },
           verification_evidence: verification.evidence,
           content_fingerprint: fp,
-          change_classification: "newly_discovered",
+          change_classification: existingRow ? "updated" : "newly_discovered",
           last_verified_at: verification.lastVerifiedAt,
         },
         { onConflict: "user_id,domain_type,canonical_url" }
       )
       .select("id")
       .single();
+
+    if (saveError || !saved) {
+      persistenceFailures += 1;
+      continue;
+    }
+
+    if (existingRow) {
+      updatedCount += 1;
+    } else if (gate === "verified_open") {
+      verifiedOpenAdded += 1;
+    } else if (gate === "review_queue") {
+      reviewQueueAdded += 1;
+    }
 
     if (saved) {
       await supabase.from("discovery_result_sources").upsert(
@@ -515,6 +535,8 @@ export async function runAutonomousEventDiscovery(
     savedNewCount: verifiedOpenAdded + reviewQueueAdded,
     verifiedCount: verifiedOpenAdded,
     reviewQueueCount: reviewQueueAdded,
+    updatedCount,
+    persistenceFailures,
     groundingUrls: twoStage.groundingUrls,
     discoveryMode: twoStage.discoveryMode,
     limitationNote: twoStage.limitationNote,

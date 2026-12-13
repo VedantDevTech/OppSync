@@ -17,6 +17,7 @@ import { buildOpportunityExtractionPrompt } from "@/prompts/opportunity-prompts"
 import { probeCareerSourceWithAdapter } from "@/services/discovery/adapters.service";
 import {
   filterExtractedCandidateByPreferences,
+  isGenericLandingPageCandidate,
   type SourceSearchContext,
 } from "@/services/discovery/relevance-filter";
 import type { ExtractedOpportunityCandidate, SearchBudgetModule } from "@/types/ai";
@@ -30,6 +31,44 @@ function extractUrlsFromPlainText(text: string): string[] {
     if (clean) out.push(clean);
   }
   return out;
+}
+
+export function rankSearchUrls(urls: string[]): string[] {
+  const scoreUrl = (u: string): number => {
+    try {
+      const parsed = new URL(u);
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host.includes("amazon.jobs") ||
+        host.includes("careers.google.com") ||
+        (host.includes("google.com") && parsed.pathname.includes("/careers")) ||
+        host.includes("boards.greenhouse.io") ||
+        host.includes("jobs.lever.co") ||
+        host.startsWith("careers.") ||
+        host.startsWith("jobs.")
+      ) {
+        return 30;
+      }
+      if (
+        host.includes("unstop.com") ||
+        host.includes("devfolio.co") ||
+        host.includes("hack2skill.com") ||
+        host.includes("devpost.com") ||
+        host.includes("lu.ma")
+      ) {
+        return 20;
+      }
+      if (host.includes("facebook.com") || host.includes("instagram.com")) {
+        return 5;
+      }
+      return 10;
+    } catch {
+      return 0;
+    }
+  };
+  return [...new Set(urls)]
+    .filter((u) => !isGenericLandingPageCandidate("", u))
+    .sort((a, b) => scoreUrl(b) - scoreUrl(a));
 }
 
 export interface TwoStageDiscoveryOutput {
@@ -48,6 +87,10 @@ export interface TwoStageDiscoveryOutput {
     rejectedDetails: Array<{ title: string; reason: string }>;
     searchProviderUsed: string | null;
     searchUrlsFound: number;
+    executedQueries: string[];
+    cachedQueries: string[];
+    skippedQueries: string[];
+    failedQueries: string[];
   };
 }
 
@@ -146,9 +189,26 @@ List ONLY genuine opportunity titles and exact official website/application URLs
       .in("status", ["active", "healthy", "limited_access"])
       .limit(8);
 
+    const seenCanonicalPortals = new Set<string>();
     for (const src of userSources ?? []) {
       const srcUrl = src.canonical_url as string;
       const orgName = src.organization_name as string;
+      const portalKey = (() => {
+        try {
+          const u = new URL(srcUrl);
+          if (u.hostname.includes("amazon.jobs") || u.hostname.includes("atoz.amazon")) {
+            return "portal:amazon_jobs";
+          }
+          if (u.hostname.includes("careers.google.com") || (u.hostname.includes("google.com") && u.pathname.includes("/careers"))) {
+            return "portal:google_careers";
+          }
+          return `${u.hostname.replace(/^www\./, "")}${u.pathname.replace(/\/$/, "")}`;
+        } catch {
+          return srcUrl;
+        }
+      })();
+      if (seenCanonicalPortals.has(portalKey)) continue;
+      seenCanonicalPortals.add(portalKey);
       const srcPrefs: SourceSearchContext = {
         preferredLocations:
           params.searchContext?.preferredLocations && params.searchContext.preferredLocations.length > 0
@@ -192,6 +252,21 @@ List ONLY genuine opportunity titles and exact official website/application URLs
           const basicQuals = typeof rawMeta.basicQualifications === "string" ? rawMeta.basicQualifications : null;
           const prefQuals = typeof rawMeta.preferredQualifications === "string" ? rawMeta.preferredQualifications : null;
 
+          const qualText = [item.title, item.descriptionSnippet, basicQuals, prefQuals].filter(Boolean).join(" ");
+          const inferredDegrees: string[] = [];
+          if (/\b(bachelor|b\.?tech|b\.?e\.?|bs\/ms|b\.?sc|undergraduate)\b/i.test(qualText)) {
+            inferredDegrees.push("Bachelor's");
+          }
+          if (/\b(master|m\.?tech|m\.?s\.?|bs\/ms|postgraduate)\b/i.test(qualText)) {
+            inferredDegrees.push("Master's");
+          }
+          if (/\b(phd|ph\.d\.|doctorate|doctoral)\b/i.test(qualText)) {
+            inferredDegrees.push("PhD");
+          }
+          const inferredGradYears = [...qualText.matchAll(/\b(202[5-9]|203[0-5])\b/g)]
+            .map((m) => Number(m[1]))
+            .filter((y) => !item.title.includes(String(y)));
+
           directCandidates.push({
             title: item.title,
             organization: item.companyName || orgName,
@@ -217,8 +292,8 @@ List ONLY genuine opportunity titles and exact official website/application URLs
             sourceUrls: [item.url],
             eligibility: {
               education: [],
-              degrees: [],
-              graduationYears: [],
+              degrees: inferredDegrees,
+              graduationYears: [...new Set(inferredGradYears)],
               academicYears: [],
               eligibleBranches: [],
               academicScoreRequirement: null,
@@ -276,7 +351,12 @@ List ONLY genuine opportunity titles and exact official website/application URLs
   }
 
   // Stage 1B: Multi-provider search (Autonomous mode ONLY — never silently substitutes for failed My Sources)
-  let routedSearch: Awaited<ReturnType<typeof executeRoutedSearch>> = {
+  const executedQueries: string[] = [];
+  const cachedQueries: string[] = [];
+  const skippedQueries: string[] = [];
+  const failedQueries: string[] = [];
+
+  const routedSearch: Awaited<ReturnType<typeof executeRoutedSearch>> = {
     providerUsed: "cache",
     cacheHit: false,
     items: [],
@@ -285,42 +365,46 @@ List ONLY genuine opportunity titles and exact official website/application URLs
   };
 
   if (runAutonomous) {
-    routedSearch = await executeRoutedSearch({
-      supabase: params.supabase,
-      userId: params.userId,
-      query: params.queries[0] ?? `${params.domain} official opportunities`,
-      intent: params.domain === "internship" ? "general" : params.domain === "hackathon" ? "targeted" : "semantic",
-      module: searchModuleMap,
-      maxResults: Math.min(6, Math.max(4, params.maxResults)),
-      freshnessDays: 45,
-    });
-    const firstUnseen = routedSearch.sourceUrls.filter((u) => !knownUrls.has(u));
-    if (firstUnseen.length < 3 && params.queries[1]) {
-      const secondSearch = await executeRoutedSearch({
+    const queryBudget = Math.min(3, Math.max(1, params.queries.length));
+    const seenSearchUrls = new Set<string>();
+    const allSearchErrors: typeof routedSearch.errors = [];
+    let primaryProvider: typeof routedSearch.providerUsed = "cache";
+
+    for (let qi = 0; qi < params.queries.length; qi += 1) {
+      const q = params.queries[qi]!;
+      if (qi >= queryBudget || (qi > 0 && seenSearchUrls.size >= 8)) {
+        skippedQueries.push(q);
+        continue;
+      }
+      const qRes = await executeRoutedSearch({
         supabase: params.supabase,
         userId: params.userId,
-        query: params.queries[1],
+        query: q,
         intent: params.domain === "internship" ? "general" : params.domain === "hackathon" ? "targeted" : "semantic",
         module: searchModuleMap,
         maxResults: Math.min(6, Math.max(4, params.maxResults)),
         freshnessDays: 45,
       });
-      if (secondSearch.items.length > 0) {
-        const seenU = new Set(routedSearch.sourceUrls);
-        for (const item of secondSearch.items) {
-          if (!seenU.has(item.url)) {
-            seenU.add(item.url);
-            routedSearch.items.push(item);
-            routedSearch.sourceUrls.push(item.url);
-          }
-        }
-        if (routedSearch.providerUsed === "cache" && secondSearch.providerUsed !== "cache") {
-          routedSearch.providerUsed = secondSearch.providerUsed;
+      executedQueries.push(q);
+      if (qRes.cacheHit) cachedQueries.push(q);
+      if (qRes.items.length === 0 && qRes.errors.length > 0) failedQueries.push(q);
+      allSearchErrors.push(...qRes.errors);
+      if (primaryProvider === "cache" && qRes.providerUsed !== "cache") {
+        primaryProvider = qRes.providerUsed;
+      }
+      for (const item of qRes.items) {
+        if (!seenSearchUrls.has(item.url)) {
+          seenSearchUrls.add(item.url);
+          routedSearch.items.push(item);
+          routedSearch.sourceUrls.push(item.url);
         }
       }
-      routedSearch.errors.push(...secondSearch.errors);
     }
+    routedSearch.providerUsed = primaryProvider;
+    routedSearch.cacheHit = cachedQueries.length > 0 && cachedQueries.length === executedQueries.length;
+    routedSearch.errors = allSearchErrors;
   } else {
+    skippedQueries.push(...params.queries);
     discoveryMode = "official_sources_fallback";
     if (sourcesChecked === 0) {
       limitationNote = "No active sources configured in My Sources.";
@@ -340,12 +424,12 @@ List ONLY genuine opportunity titles and exact official website/application URLs
     groundingModelUsed = String(routedSearch.providerUsed);
     providersTried.push(String(routedSearch.providerUsed));
     if (routedSearch.cacheHit) cacheHits += 1;
-    candidateUrls = routedSearch.sourceUrls.filter((u) => !knownUrls.has(u));
+    candidateUrls = rankSearchUrls(routedSearch.sourceUrls).filter((u) => !knownUrls.has(u));
     retrievedSnippets = routedSearch.items
       .map((item) => `Title: ${item.title}\nURL: ${item.url}\nDate: ${item.publishedDate ?? "Unknown"}\nSnippet: ${item.snippet}`)
       .join("\n\n---\n\n")
       .slice(0, 9000);
-  } else if (runtimeCfg.enableGeminiSearchGrounding) {
+  } else if (runAutonomous && runtimeCfg.enableGeminiSearchGrounding) {
     // Optional Stage 1B-bis: Gemini Search Grounding ONLY when explicitly enabled
     try {
       const grounded = await generateSearchGroundedTextWithGemini({
@@ -383,9 +467,9 @@ List ONLY genuine opportunity titles and exact official website/application URLs
     retrievedSnippets = fallbackTexts.join("\n\n");
   }
 
-  // Fetch up to 3 candidate official URLs using Cache -> HTTP+Cheerio -> Firecrawl ladder
+  // Fetch up to 6 ranked candidate official URLs using Cache -> HTTP+Cheerio -> Firecrawl ladder
   const pageContents: string[] = [];
-  for (const url of candidateUrls.slice(0, 3)) {
+  for (const url of candidateUrls.slice(0, 6)) {
     try {
       const extPage = await executeRoutedPageExtraction({
         supabase: params.supabase,
@@ -461,6 +545,10 @@ List ONLY genuine opportunity titles and exact official website/application URLs
         rejectedDetails: rejectedDetails.slice(0, 10),
         searchProviderUsed: runAutonomous ? String(routedSearch.providerUsed) : null,
         searchUrlsFound: routedSearch.sourceUrls.length,
+        executedQueries,
+        cachedQueries,
+        skippedQueries,
+        failedQueries,
       },
     };
   }
@@ -557,6 +645,10 @@ List ONLY genuine opportunity titles and exact official website/application URLs
       rejectedDetails: rejectedDetails.slice(0, 10),
       searchProviderUsed: runAutonomous ? String(routedSearch.providerUsed) : null,
       searchUrlsFound: routedSearch.sourceUrls.length,
+      executedQueries,
+      cachedQueries,
+      skippedQueries,
+      failedQueries,
     },
   };
 }

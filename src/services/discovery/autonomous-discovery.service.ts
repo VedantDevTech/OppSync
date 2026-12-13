@@ -218,6 +218,8 @@ export async function runAutonomousInternshipDiscovery(
   savedNewCount: number;
   verifiedCount: number;
   reviewQueueCount: number;
+  updatedCount: number;
+  persistenceFailures: number;
   groundingUrls: string[];
   discoveryMode: "search_grounded" | "official_sources_fallback";
   limitationNote: string | null;
@@ -315,6 +317,8 @@ export async function runAutonomousInternshipDiscovery(
 
   let verifiedOpenAdded = 0;
   let reviewQueueAdded = 0;
+  let updatedCount = 0;
+  let persistenceFailures = 0;
 
   for (const cand of twoStage.candidates.slice(0, maxItems)) {
     const primaryUrl =
@@ -353,9 +357,6 @@ export async function runAutonomousInternshipDiscovery(
       deadlineDate,
     });
 
-    if (gate === "verified_open") verifiedOpenAdded += 1;
-    else if (gate === "review_queue") reviewQueueAdded += 1;
-
     const fp = computeContentFingerprint(
       JSON.stringify({
         title: cand.title,
@@ -365,7 +366,15 @@ export async function runAutonomousInternshipDiscovery(
       })
     );
 
-    const { data: savedResult } = await supabase
+    const { data: existingRow } = await supabase
+      .from("discovery_results")
+      .select("id")
+      .eq("user_id", userId)
+      .eq("domain_type", "internship")
+      .eq("canonical_url", primaryUrl)
+      .maybeSingle();
+
+    const { data: savedResult, error: saveError } = await supabase
       .from("discovery_results")
       .upsert(
         {
@@ -402,7 +411,7 @@ export async function runAutonomousInternshipDiscovery(
           extracted_details: cand,
           verification_evidence: verification.evidence,
           content_fingerprint: fp,
-          change_classification: "newly_discovered",
+          change_classification: existingRow ? "updated" : "newly_discovered",
           last_verified_at: verification.lastVerifiedAt,
         },
         { onConflict: "user_id,domain_type,canonical_url" }
@@ -410,13 +419,34 @@ export async function runAutonomousInternshipDiscovery(
       .select("id")
       .single();
 
+    if (saveError || !savedResult) {
+      persistenceFailures += 1;
+      continue;
+    }
+
+    if (existingRow) {
+      updatedCount += 1;
+    } else if (gate === "verified_open") {
+      verifiedOpenAdded += 1;
+    } else if (gate === "review_queue") {
+      reviewQueueAdded += 1;
+    }
+
     if (savedResult) {
       await supabase.from("discovery_result_sources").upsert(
         {
           user_id: userId,
           result_id: savedResult.id as string,
-          source_kind: agent ? "ai_search_agent" : "google_search_grounding",
-          source_label: agent ? agent.name : "Autonomous Gemini Discovery",
+          source_kind: agent
+            ? "ai_search_agent"
+            : opts.mode === "my_sources"
+            ? "official_portal_adapter"
+            : "multi_api_search",
+          source_label: agent
+            ? agent.name
+            : opts.mode === "my_sources"
+            ? `${cand.organization ?? "Official"} Career Source`
+            : `${twoStage.groundingModelUsed ?? "Multi-API"} Discovery`,
           source_url: primaryUrl,
         },
         { onConflict: "result_id,source_url" }
@@ -438,13 +468,15 @@ export async function runAutonomousInternshipDiscovery(
   }
 
   return {
-    queriesExecuted: queries,
+    queriesExecuted: twoStage.diagnostics?.executedQueries ?? queries,
     candidatesEvaluated: twoStage.candidates.length,
     verifiedOpenAdded,
     reviewQueueAdded,
     savedNewCount: verifiedOpenAdded + reviewQueueAdded,
     verifiedCount: verifiedOpenAdded,
     reviewQueueCount: reviewQueueAdded,
+    updatedCount,
+    persistenceFailures,
     groundingUrls: twoStage.groundingUrls,
     discoveryMode: twoStage.discoveryMode,
     limitationNote: twoStage.limitationNote,

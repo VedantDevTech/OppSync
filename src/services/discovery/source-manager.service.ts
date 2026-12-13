@@ -93,8 +93,7 @@ export function determinePublicationGate(params: {
   }
   if (
     params.verificationStatus === "officially_verified" &&
-    (params.registrationStatus === "open" ||
-      params.registrationStatus === "unknown")
+    params.registrationStatus === "open"
   ) {
     return "verified_open";
   }

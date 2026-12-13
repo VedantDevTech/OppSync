@@ -13,6 +13,7 @@ import { invokeGeminiStructured } from "@/lib/intelligence/providers/gemini";
 import { invokeGroqStructured } from "@/lib/intelligence/providers/groq";
 import { searchWithSerper } from "@/lib/intelligence/providers/serper";
 import { searchWithTavily } from "@/lib/intelligence/providers/tavily";
+import { isGenericLandingPageCandidate } from "@/services/discovery/relevance-filter";
 import {
   checkProviderAvailabilityAndQuota,
   recordMultiProviderTelemetry,
@@ -69,6 +70,11 @@ export function buildSearchProviderOrder(intent: SearchRoutingIntent): ProviderN
     return [...new Set([targeted, primaryWeb, semantic])];
   }
   return [...new Set([primaryWeb, semantic, targeted])];
+}
+
+export function hasQualitySearchResults(items: NormalizedSearchResultItem[]): boolean {
+  if (!items || items.length === 0) return false;
+  return items.some((item) => !isGenericLandingPageCandidate(item.title, item.url));
 }
 
 export async function executeRoutedSearch(params: {
@@ -181,7 +187,7 @@ export async function executeRoutedSearch(params: {
       resultsCount: res.data?.length ?? 0,
     });
 
-    if (res.status === "success" && res.data) {
+    if (res.status === "success" && res.data && hasQualitySearchResults(res.data)) {
       await logRoutingDecision({
         supabase: params.supabase,
         userId: params.userId,
@@ -220,8 +226,14 @@ export async function executeRoutedSearch(params: {
     failedPrimary = failedPrimary ?? provider;
     errors.push({
       provider,
-      code: res.errorCode ?? "PROVIDER_UNAVAILABLE",
-      message: res.errorMessage ?? `${provider} failed.`,
+      code:
+        res.status === "success"
+          ? "LOW_QUALITY_OR_EMPTY_RESULTS"
+          : res.errorCode ?? "PROVIDER_UNAVAILABLE",
+      message:
+        res.status === "success"
+          ? `${provider} returned 0 usable non-landing results; falling back.`
+          : res.errorMessage ?? `${provider} failed.`,
     });
   }
 

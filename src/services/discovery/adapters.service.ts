@@ -17,6 +17,8 @@ export interface RawDiscoveredListing {
   locationText: string | null;
   postingDate: string | null;
   deadlineDate: string | null;
+  eventStartDate?: string | null;
+  eventEndDate?: string | null;
   descriptionSnippet: string | null;
   rawMetadata?: Record<string, unknown>;
 }
@@ -29,6 +31,13 @@ export interface AdapterProbeResult {
   limitationReason: string | null;
   listings: RawDiscoveredListing[];
   pageTextForAi: string;
+  diagnostics?: {
+    rawRetrievedCount: number;
+    acceptedCount: number;
+    rejectedCount: number;
+    rejectedReasons: string[];
+    httpStatus?: number;
+  };
 }
 
 export function detectPortalAdapter(url: string): {
@@ -387,12 +396,11 @@ export function extractJsonLdEvents(
           applicationUrl: eventUrl,
           locationText: locName,
           postingDate: null,
-          deadlineDate:
-            typeof node.endDate === "string"
-              ? node.endDate.slice(0, 10)
-              : typeof node.startDate === "string"
-              ? node.startDate.slice(0, 10)
-              : null,
+          deadlineDate: null,
+          eventStartDate:
+            typeof node.startDate === "string" ? node.startDate.slice(0, 10) : null,
+          eventEndDate:
+            typeof node.endDate === "string" ? node.endDate.slice(0, 10) : null,
           descriptionSnippet:
             typeof node.description === "string"
               ? node.description.replace(/<[^>]+>/g, " ").slice(0, 400)
@@ -475,7 +483,8 @@ export function parseIcsFeedListings(
       applicationUrl: urlMatch || baseUrl,
       locationText: locMatch,
       postingDate: null,
-      deadlineDate: startDate,
+      deadlineDate: null,
+      eventStartDate: startDate,
       descriptionSnippet: null,
     });
   }
@@ -599,6 +608,12 @@ export async function probeCareerSourceWithAdapter(
 
   // 2b. Try official public Amazon Jobs search JSON endpoint with user-preference filtering & bounded pagination
   if (detected.adapterName === "amazon_jobs_public") {
+    let lastHttpStatus: number | undefined;
+    let hadRequestFailure = false;
+    let rawRetrievedCount = 0;
+    let rejectedCount = 0;
+    const rejectedReasons: string[] = [];
+
     try {
       const countryCodes = mapPreferencesToCountryCodes(searchContext);
       const countryQuery = countryCodes
@@ -620,7 +635,11 @@ export async function probeCareerSourceWithAdapter(
           if (countryQuery) paramsParts.push(countryQuery);
           const apiUrl = `https://www.amazon.jobs/en/search.json?${paramsParts.join("&")}`;
           const res = await safeFetchPublicWebPage(apiUrl, 10_000);
-          if (res.statusCode !== 200) break;
+          lastHttpStatus = res.statusCode;
+          if (res.statusCode !== 200) {
+            hadRequestFailure = true;
+            break;
+          }
 
           const parsed = JSON.parse(res.bodyText) as {
             hits?: number;
@@ -643,6 +662,8 @@ export async function probeCareerSourceWithAdapter(
           };
 
           const rawJobs = parsed.jobs ?? [];
+          rawRetrievedCount += rawJobs.length;
+
           for (const j of rawJobs) {
             if (!j.title || !j.job_path) continue;
             const title = j.title.trim();
@@ -650,10 +671,18 @@ export async function probeCareerSourceWithAdapter(
               isStrictInternshipTitleOrTag(title) ||
               (j.job_schedule_type ?? "").toLowerCase().includes("intern");
 
-            if (!isInternOrUni) continue;
+            if (!isInternOrUni) {
+              rejectedCount += 1;
+              if (rejectedReasons.length < 8) rejectedReasons.push(`${title}: non-internship role`);
+              continue;
+            }
 
             const locText = j.normalized_location ?? j.location ?? null;
-            if (!matchesLocationPreferences(locText, searchContext)) continue;
+            if (!matchesLocationPreferences(locText, searchContext)) {
+              rejectedCount += 1;
+              if (rejectedReasons.length < 8) rejectedReasons.push(`${title}: location mismatch (${locText ?? "unknown"})`);
+              continue;
+            }
             if (
               !matchesRolePreferences(
                 title,
@@ -661,6 +690,8 @@ export async function probeCareerSourceWithAdapter(
                 searchContext
               )
             ) {
+              rejectedCount += 1;
+              if (rejectedReasons.length < 8) rejectedReasons.push(`${title}: role mismatch (${j.job_category ?? "n/a"})`);
               continue;
             }
 
@@ -704,6 +735,25 @@ export async function probeCareerSourceWithAdapter(
         }
       }
 
+      if (hadRequestFailure && seenJobs.size === 0) {
+        return {
+          adapterName: detected.adapterName,
+          sourceType: "company_careers",
+          retrievalMethod: "public_ats_api",
+          accessible: false,
+          limitationReason: `Amazon Jobs public API failed (HTTP ${lastHttpStatus ?? "error"}).`,
+          listings: [],
+          pageTextForAi: "",
+          diagnostics: {
+            rawRetrievedCount,
+            acceptedCount: 0,
+            rejectedCount,
+            rejectedReasons,
+            httpStatus: lastHttpStatus,
+          },
+        };
+      }
+
       const listings = [...seenJobs.values()].slice(0, 25);
       return {
         adapterName: detected.adapterName,
@@ -715,9 +765,31 @@ export async function probeCareerSourceWithAdapter(
         pageTextForAi: listings
           .map((l) => `${l.title} (${l.locationText ?? ""}) - ${l.url}`)
           .join("\n"),
+        diagnostics: {
+          rawRetrievedCount,
+          acceptedCount: listings.length,
+          rejectedCount,
+          rejectedReasons,
+          httpStatus: lastHttpStatus,
+        },
       };
     } catch {
-      // Fall through cleanly to HTML/Search fallback
+      return {
+        adapterName: detected.adapterName,
+        sourceType: "company_careers",
+        retrievalMethod: "public_ats_api",
+        accessible: false,
+        limitationReason: "Amazon Jobs public API request or JSON parsing failed.",
+        listings: [],
+        pageTextForAi: "",
+        diagnostics: {
+          rawRetrievedCount,
+          acceptedCount: 0,
+          rejectedCount,
+          rejectedReasons,
+          httpStatus: lastHttpStatus,
+        },
+      };
     }
   }
 

@@ -36,6 +36,7 @@ const COUNTRY_ALIASES: Array<{ code: string; tokens: string[] }> = [
       "united states",
       "usa",
       "u.s.",
+      "us",
       "california",
       "seattle",
       "new york",
@@ -112,6 +113,9 @@ const NON_TECH_OPS_EXCLUSIONS = [
   /\bhr intern\b/i,
   /\brecruiter\b/i,
   /\bconstruction\b/i,
+  /\bfinancial analyst\b/i,
+  /\bfinance\s*&\s*accounting\b/i,
+  /\baccounting intern\b/i,
 ];
 
 export function mapPreferencesToCountryCodes(ctx?: SourceSearchContext): string[] {
@@ -261,8 +265,8 @@ export function matchesLocationPreferences(
     if (ctx.allowRemote === false) return false;
     if (!preferredLocs.some((p) => p.includes("remote"))) return false;
     if (preferredCodes.length > 0 && allExplicitCountries.length === 0) {
-      // Bare "Remote" without country evidence: only allow if global/worldwide/anywhere is stated
-      return /\b(global|worldwide|anywhere|apac|asia)\b/i.test(`${normalizedLoc} ${normalizedExtra}`);
+      // Bare "Remote" or "Remote, APAC" without user's country: only allow if global/worldwide/anywhere is stated
+      return /\b(global|worldwide|anywhere)\b/i.test(`${normalizedLoc} ${normalizedExtra}`);
     }
     return true;
   }
@@ -319,6 +323,18 @@ export function matchesRolePreferences(
   if (wantsTech && !explicitlyWantsOps) {
     if (NON_TECH_OPS_EXCLUSIONS.some((rx) => rx.test(combined))) {
       return false;
+    }
+    if (prefRoles.length > 0) {
+      const roleTokens = prefRoles
+        .flatMap((r) => r.split(/[\s/&,-]+/))
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 2);
+      const hasPositiveAlignment =
+        roleTokens.some((t) => combined.includes(t)) ||
+        TECH_ROLE_HINTS.some((h) => combined.includes(h));
+      if (!hasPositiveAlignment) {
+        return false;
+      }
     }
   }
 

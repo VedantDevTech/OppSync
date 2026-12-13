@@ -89,6 +89,163 @@ export function hasSuspiciousUrlSignals(url: string | null): boolean {
   }
 }
 
+export function isSignInOrAuthUrl(url: string | null | undefined): boolean {
+  if (!url) return false;
+  return /\/(signin|login|auth)\b|accounts\.google\.com|account\.amazon\.jobs/i.test(url);
+}
+
+const GENERIC_TITLE_STOPWORDS = new Set([
+  "intern",
+  "internship",
+  "interns",
+  "job",
+  "jobs",
+  "career",
+  "careers",
+  "apply",
+  "with",
+  "for",
+  "the",
+  "and",
+  "summer",
+  "winter",
+  "spring",
+  "fall",
+  "2025",
+  "2026",
+  "2027",
+  "2028",
+  "english",
+]);
+
+export function verifyListingAvailabilityFromHtml(params: {
+  title: string;
+  targetUrl: string;
+  finalUrl: string;
+  statusCode: number;
+  html: string;
+  requisitionId?: string | null;
+}): {
+  isVerifiedListing: boolean;
+  isOpen: boolean;
+  registrationStatus: RegistrationStatus;
+  reason: string;
+} {
+  if (params.statusCode >= 400) {
+    return {
+      isVerifiedListing: false,
+      isOpen: false,
+      registrationStatus: params.statusCode === 404 || params.statusCode === 410 ? "closed" : "unknown",
+      reason: `HTTP ${params.statusCode} response from official URL.`,
+    };
+  }
+
+  if (isSignInOrAuthUrl(params.targetUrl) || isSignInOrAuthUrl(params.finalUrl)) {
+    return {
+      isVerifiedListing: false,
+      isOpen: false,
+      registrationStatus: "unknown",
+      reason: "URL is or redirected to an authentication/sign-in page.",
+    };
+  }
+
+  if (
+    isGenericLandingPageCandidate(params.title, params.finalUrl) ||
+    isGenericLandingPageCandidate(params.title, params.targetUrl)
+  ) {
+    return {
+      isVerifiedListing: false,
+      isOpen: false,
+      registrationStatus: "unknown",
+      reason: "Redirected to or matched a generic career/event landing page.",
+    };
+  }
+
+  const extractedPage = extractReadableTextFromHtml(params.html);
+  const headingAndTitle = `${extractedPage.title ?? ""} ${params.html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]+>/g, " ") ?? ""}`.toLowerCase();
+  const readableLower = `${extractedPage.title ?? ""} ${extractedPage.text}`.toLowerCase();
+  const rawLower = params.html.toLowerCase();
+  const combinedLower = `${rawLower.slice(0, 16000)} ${readableLower.slice(0, 16000)}`;
+
+  const isSoft404 =
+    /\b(page not found|404 not found|we couldn'?t find that page|this page does not exist|error 404|listing not found)\b/i.test(
+      combinedLower
+    );
+  if (isSoft404) {
+    return {
+      isVerifiedListing: false,
+      isOpen: false,
+      registrationStatus: "unknown",
+      reason: "Soft 404 or missing-listing message detected on HTTP 200 page.",
+    };
+  }
+
+  // Strong listing identity check before trusting availability
+  const specificTokens = (params.title ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((t) => t.length >= 3 && !GENERIC_TITLE_STOPWORDS.has(t));
+
+  const matchedInHeading = specificTokens.filter((t) => headingAndTitle.includes(t)).length;
+  const matchedInBody = specificTokens.filter((t) => readableLower.includes(t)).length;
+  const requiredRatio = specificTokens.length <= 2 ? 1 : 0.7;
+  const reqIdMatched = Boolean(
+    params.requisitionId && combinedLower.includes(params.requisitionId.toLowerCase())
+  );
+  const hasStrongIdentity =
+    reqIdMatched ||
+    (specificTokens.length > 0 &&
+      (matchedInHeading / specificTokens.length >= requiredRatio ||
+        matchedInBody / specificTokens.length >= requiredRatio));
+
+  if (!hasStrongIdentity) {
+    return {
+      isVerifiedListing: false,
+      isOpen: false,
+      registrationStatus: "unknown",
+      reason: "Page content does not reliably match the specific listing identity.",
+    };
+  }
+
+  const isClosedPage =
+    /\b(no longer available|position has been filled|job is closed|applications?\s+are\s+closed|registrations?\s+are\s+closed|registration\s+closed|no longer accepting applications|this job has expired|event has ended|submissions?\s+closed)\b/i.test(
+      combinedLower
+    );
+  if (isClosedPage) {
+    return {
+      isVerifiedListing: true,
+      isOpen: false,
+      registrationStatus: "closed",
+      reason: "Official listing page explicitly indicates applications/registrations are closed.",
+    };
+  }
+
+  // Actual application availability evidence (interactive apply/register endpoint, form, button, or JobPosting JSON-LD)
+  const hasActionableApplyEndpoint =
+    /<a[^>]*href=["'][^"']*(apply|register|registration|signin\?jobid=)[^"']*["']/i.test(rawLower) ||
+    /<button[^>]*>[^<]*(apply|register\s+now|submit\s+application)[^<]*<\/button>/i.test(rawLower) ||
+    /<form[^>]*action=["'][^"']*(apply|register|submit)[^"']*["']/i.test(rawLower) ||
+    /"@type"\s*:\s*"JobPosting"/i.test(params.html) ||
+    /signin\?jobid=/i.test(rawLower);
+
+  if (hasActionableApplyEndpoint) {
+    return {
+      isVerifiedListing: true,
+      isOpen: true,
+      registrationStatus: "open",
+      reason: "Official listing identity matched with active application/registration endpoint or form.",
+    };
+  }
+
+  return {
+    isVerifiedListing: true,
+    isOpen: false,
+    registrationStatus: "unknown",
+    reason: "Authentic listing matched, but active application availability could not be positively confirmed.",
+  };
+}
+
 export async function verifyExtractedOpportunity(params: {
   supabase: SupabaseClient;
   userId: string;
@@ -106,9 +263,7 @@ export async function verifyExtractedOpportunity(params: {
     params.candidate.importantDates.find(
       (d) =>
         d.kind === "application_deadline" || d.kind === "submission_deadline"
-    )?.date ??
-    params.candidate.importantDates[0]?.date ??
-    null;
+    )?.date ?? null;
 
   const evidence: VerificationEvidenceItem[] = [];
   const conflicts: ConflictingFieldItem[] = [];
@@ -188,10 +343,13 @@ export async function verifyExtractedOpportunity(params: {
         grounded.groundingUrls.length > 0 ||
         grounded.result.evidence.some((e) => Boolean(sanitizeExternalUrl(e.sourceUrl)));
 
-      if (grounded.result.verificationStatus === "officially_verified" && !hasCorroboratingUrl) {
+      if (grounded.result.verificationStatus === "officially_verified" && (!hasCorroboratingUrl || isSignInOrAuthUrl(primaryUrl))) {
         status = "partially_verified";
       } else {
         status = grounded.result.verificationStatus;
+      }
+      if (registrationStatus === "open" && status !== "officially_verified") {
+        registrationStatus = "unknown";
       }
 
       for (const ev of grounded.result.evidence) {
@@ -219,9 +377,6 @@ export async function verifyExtractedOpportunity(params: {
   }
 
   // Deterministic official job-detail page verification requiring positive listing-specific evidence
-  const isSignInOrAuthUrl = (u: string) =>
-    /\/(signin|login|auth)\b|accounts\.google\.com|account\.amazon\.jobs/i.test(u);
-
   if (
     primaryUrl &&
     officialDomainVerified &&
@@ -232,94 +387,51 @@ export async function verifyExtractedOpportunity(params: {
   ) {
     try {
       const pageRes = await safeFetchPublicWebPage(primaryUrl, 8_000);
-      const redirectedToAuthOrLanding =
-        isSignInOrAuthUrl(pageRes.finalUrl) ||
-        isGenericLandingPageCandidate(params.candidate.title, pageRes.finalUrl);
+      const reqIdTag = params.candidate.tags?.find((t) => t.startsWith("req:"))?.slice(4) ?? null;
+      const check = verifyListingAvailabilityFromHtml({
+        title: params.candidate.title ?? "",
+        targetUrl: primaryUrl,
+        finalUrl: pageRes.finalUrl,
+        statusCode: pageRes.statusCode,
+        html: pageRes.bodyText,
+        requisitionId: reqIdTag,
+      });
 
-      if (pageRes.statusCode === 200 && !redirectedToAuthOrLanding) {
-        const extractedPage = extractReadableTextFromHtml(pageRes.bodyText);
-        const readable = `${extractedPage.title ?? ""} ${extractedPage.text}`.toLowerCase();
-        const rawLower = pageRes.bodyText.toLowerCase();
-        const combinedLower = `${rawLower.slice(0, 12000)} ${readable.slice(0, 12000)}`;
-
-        const isSoft404 =
-          /\b(page not found|404 not found|we couldn'?t find that page|this page does not exist|error 404)\b/i.test(
-            combinedLower
-          );
-        const isClosedPage =
-          /\b(no longer available|position has been filled|job is closed|applications are closed|no longer accepting applications|this job has expired|registration closed)\b/i.test(
-            combinedLower
-          );
-
-        if (isSoft404) {
-          status = "unverified";
-          registrationStatus = "unknown";
-          summary = "Official URL returned HTTP 200 but appears to be a soft-404 or missing page.";
-        } else if (isClosedPage) {
-          status = "officially_verified";
-          registrationStatus = "closed";
-          summary =
-            "Official career page indicates this position is closed or no longer accepting applications.";
-          evidence.push({
-            field: "officialJobPage",
-            value: primaryUrl,
-            sourceUrl: primaryUrl,
-            sourceType: "official",
-            evidenceExcerpt: "Official job page returned closed/filled notice.",
-            retrievedAt: nowIso,
-            verificationStatus: "verified",
-          });
-        } else {
-          // Require positive listing-specific evidence (title tokens or requisition ID) + active application/role signals
-          const titleTokens = (params.candidate.title ?? "")
-            .toLowerCase()
-            .replace(/[^a-z0-9\s]/g, " ")
-            .split(/\s+/)
-            .filter((t) => t.length >= 4);
-          const matchedTokenCount = titleTokens.filter((t) => combinedLower.includes(t)).length;
-          const hasListingMatch = titleTokens.length === 0 ? false : matchedTokenCount >= Math.min(2, titleTokens.length);
-          const hasPositiveApplySignals =
-            /\b(apply|register|submit application|basic qualifications|preferred qualifications|responsibilities|job description|eligibility|how to apply)\b/i.test(
-              combinedLower
-            );
-
-          if (hasListingMatch && hasPositiveApplySignals) {
-            status = "officially_verified";
-            if (!primaryDeadline || primaryDeadline >= nowIso.slice(0, 10)) {
-              registrationStatus = "open";
-            }
-            summary = primaryDeadline
-              ? `Verified active listing on official career portal (deadline ${primaryDeadline}).`
-              : "Verified active listing on official career portal with matching title and application details.";
-            evidence.push({
-              field: "officialJobPage",
-              value: primaryUrl,
-              sourceUrl: primaryUrl,
-              sourceType: "official",
-              evidenceExcerpt:
-                "Official job detail page matched listing title tokens and active application/qualification sections.",
-              retrievedAt: nowIso,
-              verificationStatus: "verified",
-            });
-          } else {
-            status = "partially_verified";
-            summary =
-              "Official domain returned HTTP 200, but positive listing-specific application evidence could not be confirmed.";
-          }
+      summary = check.reason;
+      if (check.registrationStatus === "closed") {
+        status = check.isVerifiedListing ? "officially_verified" : "partially_verified";
+        registrationStatus = "closed";
+      } else if (check.isVerifiedListing && check.isOpen) {
+        status = "officially_verified";
+        if (!primaryDeadline || primaryDeadline >= nowIso.slice(0, 10)) {
+          registrationStatus = "open";
         }
+        evidence.push({
+          field: "officialJobPage",
+          value: pageRes.finalUrl,
+          sourceUrl: pageRes.finalUrl,
+          sourceType: "official",
+          evidenceExcerpt: check.reason,
+          retrievedAt: nowIso,
+          verificationStatus: "verified",
+        });
+      } else if (check.isVerifiedListing) {
+        status = "officially_verified";
+        registrationStatus = "unknown";
+      } else {
+        status = "unverified";
+        registrationStatus = "unknown";
       }
     } catch {
       // Preserve partially_verified if official page could not be fetched directly
     }
   }
 
-  // Deterministic check for past deadline -> mark closed only if clearly past
+  // Deterministic check for past deadline ONLY -> never infer open from future deadline + domain alone
   if (primaryDeadline && registrationStatus === "unknown") {
     const todayIso = nowIso.slice(0, 10);
     if (primaryDeadline < todayIso) {
       registrationStatus = "closed";
-    } else if (officialDomainVerified) {
-      registrationStatus = "open";
     }
   }
 
