@@ -14,6 +14,7 @@ import {
 } from "@/lib/security/ssrf";
 import { sanitizeExternalUrl } from "@/lib/utils/dedupe";
 import { buildOpportunityExtractionPrompt } from "@/prompts/opportunity-prompts";
+import { extractExplicitGraduationYears } from "@/services/ai/personalization.service";
 import { probeCareerSourceWithAdapter } from "@/services/discovery/adapters.service";
 import {
   filterExtractedCandidateByPreferences,
@@ -252,20 +253,54 @@ List ONLY genuine opportunity titles and exact official website/application URLs
           const basicQuals = typeof rawMeta.basicQualifications === "string" ? rawMeta.basicQualifications : null;
           const prefQuals = typeof rawMeta.preferredQualifications === "string" ? rawMeta.preferredQualifications : null;
 
-          const qualText = [item.title, item.descriptionSnippet, basicQuals, prefQuals].filter(Boolean).join(" ");
+          const qualText = [item.title, item.descriptionSnippet, basicQuals]
+            .filter(Boolean)
+            .join(" ");
+          const cleanDegreeText = qualText.replace(
+            /\bms\s+(?:excel|office|word|powerpoint|outlook|teams|access|project|azure|sql|visio|sharepoint|dynamics|windows|365)\b/gi,
+            " "
+          );
           const inferredDegrees: string[] = [];
-          if (/\b(bachelor|b\.?tech|b\.?e\.?|bs\/ms|b\.?sc|undergraduate)\b/i.test(qualText)) {
+          if (/\b(bachelor|b\.?tech|b\.?e\.?|bs\/ms|b\.?sc|undergraduate)\b/i.test(cleanDegreeText)) {
             inferredDegrees.push("Bachelor's");
           }
-          if (/\b(master|m\.?tech|m\.?s\.?|bs\/ms|postgraduate)\b/i.test(qualText)) {
+          if (
+            /\b(master'?s?|m\.?tech|bs\/ms|postgraduate)\b/i.test(cleanDegreeText) ||
+            /\bM\.?S\.?(?=\s*(?:\/|or|and|,|\)|in\b|degree))/i.test(cleanDegreeText)
+          ) {
             inferredDegrees.push("Master's");
           }
-          if (/\b(phd|ph\.d\.|doctorate|doctoral)\b/i.test(qualText)) {
+          if (/\b(phd|ph\.d\.|doctorate|doctoral)\b/i.test(cleanDegreeText)) {
             inferredDegrees.push("PhD");
           }
-          const inferredGradYears = [...qualText.matchAll(/\b(202[5-9]|203[0-5])\b/g)]
-            .map((m) => Number(m[1]))
-            .filter((y) => !item.title.includes(String(y)));
+          const rawElig = (rawMeta.eligibility ?? {}) as Record<string, unknown>;
+          const structuredGradYears = Array.isArray(rawElig.graduationYears)
+            ? (rawElig.graduationYears as unknown[]).filter((y): y is number => typeof y === "number")
+            : Array.isArray(rawMeta.graduationYears)
+            ? (rawMeta.graduationYears as unknown[]).filter((y): y is number => typeof y === "number")
+            : [];
+          const inferredGradYears =
+            structuredGradYears.length > 0
+              ? structuredGradYears
+              : extractExplicitGraduationYears(
+                  [basicQuals, item.descriptionSnippet].filter(Boolean).join(" ")
+                );
+          const structuredAcademicYears = Array.isArray(rawElig.academicYears)
+            ? (rawElig.academicYears as unknown[]).filter((y): y is string => typeof y === "string")
+            : [];
+          const structuredBranches = Array.isArray(rawElig.eligibleBranches)
+            ? (rawElig.eligibleBranches as unknown[]).filter((b): b is string => typeof b === "string")
+            : [];
+          const structuredScore =
+            typeof rawElig.academicScoreRequirement === "string"
+              ? rawElig.academicScoreRequirement
+              : null;
+          const structuredExp =
+            typeof rawElig.experience === "string" ? rawElig.experience : null;
+          const structuredWorkAuth =
+            typeof rawElig.workAuthorization === "string" ? rawElig.workAuthorization : null;
+          const structuredAge =
+            typeof rawElig.ageRequirement === "string" ? rawElig.ageRequirement : null;
 
           directCandidates.push({
             title: item.title,
@@ -294,15 +329,15 @@ List ONLY genuine opportunity titles and exact official website/application URLs
               education: [],
               degrees: inferredDegrees,
               graduationYears: [...new Set(inferredGradYears)],
-              academicYears: [],
-              eligibleBranches: [],
-              academicScoreRequirement: null,
+              academicYears: structuredAcademicYears,
+              eligibleBranches: structuredBranches,
+              academicScoreRequirement: structuredScore,
               requiredSkills: [],
               preferredSkills: [],
-              experience: null,
+              experience: structuredExp,
               locationRestrictions: item.locationText,
-              workAuthorization: null,
-              ageRequirement: null,
+              workAuthorization: structuredWorkAuth,
+              ageRequirement: structuredAge,
               additionalRequirements: basicQuals ? [basicQuals.slice(0, 300)] : [],
             },
             importantDates: item.deadlineDate
