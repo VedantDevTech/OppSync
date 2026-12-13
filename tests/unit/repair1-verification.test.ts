@@ -304,7 +304,7 @@ describe("Repair 1.1 — Source Authenticity, Listing-Bound Availability & Groun
     } as never);
     const fSpy = vi.spyOn(ssrf, "safeFetchPublicWebPage").mockResolvedValue({
       statusCode: 200,
-      finalUrl: "https://careers.acme.com/jobs/123",
+      finalUrl: "https://careers.google.com/jobs/results/123",
       redirectCount: 0,
       contentType: "text/html",
       bodyText: `<html><title>Software Intern</title><body><h1>Software Intern 123</h1><p>Applications are closed.</p></body></html>`,
@@ -314,11 +314,11 @@ describe("Repair 1.1 — Source Authenticity, Listing-Bound Availability & Groun
       const res = await verifyExtractedOpportunity({
         supabase: {} as never,
         userId: "u1",
-        submittedUrl: "https://careers.acme.com/jobs/123",
+        submittedUrl: "https://careers.google.com/jobs/results/123",
         enableGroundingSearch: true,
         candidate: {
           title: "Software Intern",
-          organization: "Acme",
+          organization: "Google",
           category: "Internship",
           subcategory: null,
           shortDescription: null,
@@ -333,9 +333,9 @@ describe("Repair 1.1 — Source Authenticity, Listing-Bound Availability & Groun
             recommendedNextAction: null,
           },
           detailedDescription: null,
-          officialWebsite: "https://careers.acme.com/jobs/123",
-          applicationUrl: "https://careers.acme.com/jobs/123",
-          sourceUrls: ["https://careers.acme.com/jobs/123"],
+          officialWebsite: "https://careers.google.com/jobs/results/123",
+          applicationUrl: "https://careers.google.com/jobs/results/123",
+          sourceUrls: ["https://careers.google.com/jobs/results/123"],
           eligibility: {
             education: [],
             degrees: [],
@@ -375,6 +375,164 @@ describe("Repair 1.1 — Source Authenticity, Listing-Bound Availability & Groun
         },
       });
       expect(res.registrationStatus).toBe("closed");
+    } finally {
+      gSpy.mockRestore();
+      fSpy.mockRestore();
+    }
+  });
+});
+
+describe("Repair 1.2 — Explicit Trust, Listing-Bound Controls & Scoped Grounding", () => {
+  it("1.2-A: rejects unknown org brand-label/TLD/ATS-slug trust while supporting explicit & corroborated onboarding", () => {
+    expect(classifySourceUrlType("https://randomstartup.com/jobs/123", "RandomStartup")).not.toBe("official");
+    expect(classifySourceUrlType("https://careers.unknowncorp.io/jobs/123", "UnknownCorp")).not.toBe("official");
+    expect(classifySourceUrlType("https://boards.greenhouse.io/randomstartup/jobs/123", "RandomStartup")).not.toBe("official");
+    expect(classifySourceUrlType("https://randomstartup.edu/jobs/123", "RandomStartup")).not.toBe("official");
+
+    // Positive controls: known supported employers & ATS tenants
+    expect(classifySourceUrlType("https://boards.greenhouse.io/stripe/jobs/123", "Stripe")).toBe("official");
+    expect(classifySourceUrlType("https://jobs.lever.co/openai/abc", "OpenAI")).toBe("official");
+    expect(classifySourceUrlType("https://www.amazon.jobs/en/jobs/123", "Amazon")).toBe("official");
+
+    // Evidence-backed onboarding of a newly corroborated domain
+    expect(
+      classifySourceUrlType("https://careers.newpartner.io/jobs/123", "NewPartner", {
+        corroboratedDomains: ["careers.newpartner.io"],
+      })
+    ).toBe("official");
+  });
+
+  it("1.2-B: rejects generic /apply and protocol-relative //evil.com links when listing binding is required; preserves nonnumeric IDs", () => {
+    const genericApply = verifyListingAvailabilityFromHtml({
+      title: "Backend Intern",
+      targetUrl: "https://careers.google.com/jobs/results/123",
+      finalUrl: "https://careers.google.com/jobs/results/123",
+      statusCode: 200,
+      requisitionId: "123",
+      html: `<html><title>Backend Intern</title><body><h1>Backend Intern 123</h1><a href="/apply">Apply</a></body></html>`,
+    });
+    expect(genericApply.isOpen).toBe(false);
+
+    const protocolRelativeExternal = verifyListingAvailabilityFromHtml({
+      title: "Backend Intern",
+      targetUrl: "https://careers.google.com/jobs/results/123",
+      finalUrl: "https://careers.google.com/jobs/results/123",
+      statusCode: 200,
+      requisitionId: "123",
+      html: `<html><title>Backend Intern</title><body><h1>Backend Intern 123</h1><a href="//evil-tracker.com/apply/123">Apply</a></body></html>`,
+    });
+    expect(protocolRelativeExternal.isOpen).toBe(false);
+
+    // Positive control: nonnumeric listing ID preserved
+    const nonNumeric = verifyListingAvailabilityFromHtml({
+      title: "Platform Engineering Intern",
+      targetUrl: "https://careers.google.com/jobs/platform-eng-intern-2026",
+      finalUrl: "https://careers.google.com/jobs/platform-eng-intern-2026",
+      statusCode: 200,
+      html: `<html><title>Platform Engineering Intern</title><body><h1>Platform Engineering Intern</h1><a href="/jobs/platform-eng-intern-2026/apply">Apply Now</a></body></html>`,
+    });
+    expect(nonNumeric.isVerifiedListing).toBe(true);
+    expect(nonNumeric.isOpen).toBe(true);
+    expect(nonNumeric.registrationStatus).toBe("open");
+  });
+
+  it("1.2-C: separate primary URL must not inherit trust from a different official grounding URL", async () => {
+    const gSpy = vi.spyOn(groundingService, "runGoogleSearchGroundingCheck").mockResolvedValue({
+      groundingQueries: ["Google Software Intern"],
+      groundingUrls: ["https://careers.google.com/jobs/results/999"],
+      result: {
+        verificationStatus: "officially_verified",
+        registrationStatus: "open",
+        officialDomainVerified: true,
+        summary: "Found official Google listing",
+        evidence: [
+          {
+            field: "applicationLink",
+            value: "https://careers.google.com/jobs/results/999",
+            sourceUrl: "https://careers.google.com/jobs/results/999",
+            sourceType: "official",
+            evidenceExcerpt: "Official Google Careers",
+            verificationStatus: "verified",
+          },
+        ],
+        conflicts: [],
+      },
+    } as never);
+    const fSpy = vi.spyOn(ssrf, "safeFetchPublicWebPage").mockResolvedValue({
+      statusCode: 200,
+      finalUrl: "https://untrusted-mirror.com/jobs/999",
+      redirectCount: 0,
+      contentType: "text/html",
+      bodyText: `<html><title>Software Intern</title><body><h1>Software Intern 999</h1><a href="/jobs/999/apply">Apply</a></body></html>`,
+    });
+
+    try {
+      const res = await verifyExtractedOpportunity({
+        supabase: {} as never,
+        userId: "u1",
+        submittedUrl: "https://untrusted-mirror.com/jobs/999",
+        enableGroundingSearch: true,
+        candidate: {
+          title: "Software Intern",
+          organization: "Google",
+          category: "Internship",
+          subcategory: null,
+          shortDescription: null,
+          detailedBrief: {
+            overview: null,
+            eligibilitySummary: null,
+            requiredSkillsSummary: null,
+            benefitsSummary: null,
+            importantDatesSummary: null,
+            applicationProcessSummary: null,
+            importantInstructions: [],
+            recommendedNextAction: null,
+          },
+          detailedDescription: null,
+          officialWebsite: "https://untrusted-mirror.com/jobs/999",
+          applicationUrl: "https://untrusted-mirror.com/jobs/999",
+          sourceUrls: ["https://untrusted-mirror.com/jobs/999"],
+          eligibility: {
+            education: [],
+            degrees: [],
+            graduationYears: [],
+            academicYears: [],
+            eligibleBranches: [],
+            academicScoreRequirement: null,
+            requiredSkills: [],
+            preferredSkills: [],
+            experience: null,
+            locationRestrictions: null,
+            workAuthorization: null,
+            ageRequirement: null,
+            additionalRequirements: [],
+          },
+          importantDates: [],
+          location: "Bengaluru",
+          participationMode: null,
+          stipend: null,
+          salary: null,
+          prize: null,
+          registrationFee: null,
+          isFree: null,
+          currency: null,
+          travelSupport: null,
+          accommodationSupport: null,
+          duration: null,
+          teamSize: null,
+          rounds: [],
+          applicationInstructions: [],
+          submissionRequirements: [],
+          contactInfo: null,
+          tags: ["req:999"],
+          missingFields: [],
+          warnings: [],
+          aiRecommendations: [],
+        },
+      });
+      expect(res.officialDomainVerified).toBe(false);
+      expect(res.status).not.toBe("officially_verified");
+      expect(res.registrationStatus).not.toBe("open");
     } finally {
       gSpy.mockRestore();
       fSpy.mockRestore();

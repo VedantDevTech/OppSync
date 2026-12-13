@@ -419,28 +419,36 @@ export async function persistCrossVerifiedSocialCandidate(params: {
         moduleName: "social",
       });
       if (ext.ok && ext.data && hostType === "official") {
-        const check = verifyListingAvailabilityFromHtml({
-          title: params.candidate.title ?? "",
-          targetUrl: primaryUrl,
-          finalUrl: ext.data.finalUrl,
-          statusCode: 200,
-          html: `<html><title>${ext.data.title ?? ""}</title><body>${ext.data.contentText}</body></html>`,
-        });
-        if (check.registrationStatus === "closed") {
-          verification.registrationStatus = "closed";
-          verification.status = check.isVerifiedListing ? "officially_verified" : "partially_verified";
-        } else if (check.isVerifiedListing && check.isOpen) {
-          verification.status = "officially_verified";
-          verification.registrationStatus = "open";
-          verification.evidence.push({
-            field: "officialCrossVerification",
-            value: ext.data.finalUrl,
-            sourceUrl: ext.data.finalUrl,
-            sourceType: hostType === "official" ? "official" : "partner",
-            evidenceExcerpt: `${check.reason} (via ${ext.providerUsed})`,
-            retrievedAt: nowIso,
-            verificationStatus: "verified",
+        const finalHostType = classifySourceUrlType(
+          ext.data.finalUrl,
+          params.candidate.organization ?? null
+        );
+        if (finalHostType === "official") {
+          const reqIdTag = params.candidate.tags?.find((t) => t.startsWith("req:"))?.slice(4) ?? null;
+          const check = verifyListingAvailabilityFromHtml({
+            title: params.candidate.title ?? "",
+            targetUrl: primaryUrl,
+            finalUrl: ext.data.finalUrl,
+            statusCode: 200,
+            html: `<html><title>${ext.data.title ?? ""}</title><body>${ext.data.contentText}</body></html>`,
+            requisitionId: reqIdTag,
           });
+          if (check.registrationStatus === "closed") {
+            verification.registrationStatus = "closed";
+            verification.status = check.isVerifiedListing ? "officially_verified" : "partially_verified";
+          } else if (check.isVerifiedListing && check.isOpen) {
+            verification.status = "officially_verified";
+            verification.registrationStatus = "open";
+            verification.evidence.push({
+              field: "officialCrossVerification",
+              value: ext.data.finalUrl,
+              sourceUrl: ext.data.finalUrl,
+              sourceType: "official",
+              evidenceExcerpt: `${check.reason} (via ${ext.providerUsed})`,
+              retrievedAt: nowIso,
+              verificationStatus: "verified",
+            });
+          }
         }
       }
     } catch {
