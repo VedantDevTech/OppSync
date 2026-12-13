@@ -36,19 +36,43 @@ const SUSPICIOUS_SHORTENERS = new Set([
   "shorturl.at",
 ]);
 
-const OFFICIAL_CAREER_HOSTS = new Set([
-  "amazon.jobs",
-  "careers.google.com",
-  "careers.microsoft.com",
-  "jobs.apple.com",
-  "metacareers.com",
-  "boards.greenhouse.io",
-  "jobs.lever.co",
-  "careers.thalesgroup.com",
-  "careers.adobe.com",
-  "aws.amazon.com",
-  "cloud.google.com",
-  "developers.google.com",
+const TRUSTED_ORG_DOMAIN_MAP: Array<{ orgBrands: string[]; hosts: string[] }> = [
+  { orgBrands: ["amazon", "aws"], hosts: ["amazon.jobs", "aws.amazon.com"] },
+  {
+    orgBrands: ["google", "alphabet"],
+    hosts: [
+      "careers.google.com",
+      "cloud.google.com",
+      "developers.google.com",
+      "buildyourfuture.withgoogle.com",
+    ],
+  },
+  {
+    orgBrands: ["microsoft"],
+    hosts: ["careers.microsoft.com", "events.microsoft.com", "developer.microsoft.com"],
+  },
+  { orgBrands: ["apple"], hosts: ["jobs.apple.com", "developer.apple.com"] },
+  { orgBrands: ["meta", "facebook"], hosts: ["metacareers.com", "developers.facebook.com"] },
+  { orgBrands: ["adobe"], hosts: ["careers.adobe.com"] },
+  { orgBrands: ["thales"], hosts: ["careers.thalesgroup.com"] },
+  { orgBrands: ["stripe"], hosts: ["stripe.com"] },
+  { orgBrands: ["openai"], hosts: ["openai.com"] },
+  { orgBrands: ["github"], hosts: ["github.com", "github.careers"] },
+];
+
+const ALL_KNOWN_OFFICIAL_HOSTS = new Set(
+  TRUSTED_ORG_DOMAIN_MAP.flatMap((entry) => entry.hosts)
+);
+
+const TRUSTED_COMMERCIAL_TLDS = new Set([
+  "com",
+  "io",
+  "ai",
+  "co",
+  "in",
+  "dev",
+  "app",
+  "org",
 ]);
 
 const ATS_TENANT_HOSTS = new Set([
@@ -83,6 +107,21 @@ function extractOrgBrandTokens(organization: string | null): string[] {
     .filter((t) => t.length >= 3 && !ORG_LEGAL_SUFFIXES.has(t));
 }
 
+function getApexDomain(urlStr: string): string | null {
+  try {
+    const host = new URL(urlStr, "https://example.com").hostname.toLowerCase().replace(/^www\./, "");
+    const parts = host.split(".").filter(Boolean);
+    if (parts.length < 2) return host;
+    const lastTwo = parts.slice(-2).join(".");
+    if (/^(co|ac|gov|edu|org|net)\.(in|uk|au|jp)$/.test(lastTwo) && parts.length >= 3) {
+      return parts.slice(-3).join(".");
+    }
+    return lastTwo;
+  } catch {
+    return null;
+  }
+}
+
 export function classifySourceUrlType(
   url: string | null,
   organization: string | null
@@ -95,45 +134,81 @@ export function classifySourceUrlType(
 
     if (THIRD_PARTY_AGGREGATORS.has(host)) return "third_party";
 
-    // Reject lookalike hyphenated domains or multi-word combo domains unless explicitly allowlisted
-    if (OFFICIAL_CAREER_HOSTS.has(host)) return "official";
-    if (host === "google.com" && pathLower.startsWith("/about/careers")) {
-      return "official";
-    }
-    if (host.endsWith(".edu") || host.endsWith(".ac.in") || host.endsWith(".gov") || host.endsWith(".gov.in")) {
-      return "official";
-    }
-
     const brandTokens = extractOrgBrandTokens(organization);
     const primaryBrand = brandTokens[0] ?? null;
 
-    // Trusted ATS tenant check: e.g. boards.greenhouse.io/stripe or <org>.myworkdayjobs.com
+    // 1. Trusted ATS tenant check FIRST (e.g. boards.greenhouse.io/stripe or <org>.myworkdayjobs.com)
     if (ATS_TENANT_HOSTS.has(host)) {
       const tenant = pathLower.split("/").filter(Boolean)[0] ?? "";
-      if (primaryBrand && tenant && (tenant === primaryBrand || tenant.startsWith(`${primaryBrand}-`))) {
+      if (
+        tenant &&
+        brandTokens.some((b) => tenant === b || tenant.startsWith(`${b}-`))
+      ) {
         return "official";
       }
       return "partner";
     }
     if (host.endsWith(".myworkdayjobs.com")) {
       const sub = host.split(".")[0] ?? "";
-      if (primaryBrand && sub === primaryBrand) return "official";
+      if (brandTokens.some((b) => sub === b || sub.startsWith(`${b}-`))) {
+        return "official";
+      }
       return "partner";
     }
 
-    // Strict exact apex/subdomain match (never substring match on lookalike domains)
-    if (primaryBrand) {
-      const labels = host.split(".");
-      const secondLevel = labels.length >= 2 ? labels[labels.length - 2] : "";
-      const isExactApexBrand = secondLevel === primaryBrand && labels.length <= 3;
-      const isCareerSubdomainOfBrand =
-        labels.length === 3 &&
-        (labels[0] === "careers" || labels[0] === "jobs") &&
-        labels[1] === primaryBrand;
-
-      if (isExactApexBrand || isCareerSubdomainOfBrand) {
+    // 2. Explicit organization-domain associations
+    if (host === "google.com" && pathLower.startsWith("/about/careers")) {
+      if (!primaryBrand || brandTokens.some((b) => b === "google" || b === "alphabet")) {
         return "official";
       }
+      return "partner";
+    }
+
+    for (const entry of TRUSTED_ORG_DOMAIN_MAP) {
+      if (entry.hosts.includes(host)) {
+        if (!primaryBrand || brandTokens.some((b) => entry.orgBrands.includes(b))) {
+          return "official";
+        }
+        // Known official host belonging to a different organization (e.g. amazon.jobs for Google)
+        return "partner";
+      }
+    }
+
+    // If organization is not known, only trust explicitly allowlisted official hosts above
+    if (!primaryBrand) {
+      return ALL_KNOWN_OFFICIAL_HOSTS.has(host) ? "official" : "partner";
+    }
+
+    const labels = host.split(".").filter(Boolean);
+    const tld = labels[labels.length - 1] ?? "";
+    const secondLevel = labels.length >= 2 ? labels[labels.length - 2] : "";
+
+    // 3. Institutional TLDs (.edu, .ac.in, .gov, .gov.in) must match the organization brand
+    if (
+      host.endsWith(".edu") ||
+      host.endsWith(".ac.in") ||
+      host.endsWith(".gov") ||
+      host.endsWith(".gov.in")
+    ) {
+      const matchesInstBrand = brandTokens.some(
+        (b) => secondLevel === b || labels.includes(b)
+      );
+      return matchesInstBrand ? "official" : "partner";
+    }
+
+    // 4. Strict exact apex/career-subdomain match on trusted commercial TLDs only (rejects .xyz, .example, etc.)
+    if (!TRUSTED_COMMERCIAL_TLDS.has(tld)) {
+      return "partner";
+    }
+
+    const isExactApexBrand = secondLevel === primaryBrand && labels.length <= 3;
+    const isCareerSubdomainOfBrand =
+      labels.length === 3 &&
+      (labels[0] === "careers" || labels[0] === "jobs") &&
+      labels[1] === primaryBrand;
+
+    if (isExactApexBrand || isCareerSubdomainOfBrand) {
+      return "official";
     }
 
     return "partner";
@@ -230,7 +305,18 @@ export function verifyListingAvailabilityFromHtml(params: {
     };
   }
 
-  // Validate requisition ID preservation across redirects
+  // Validate redirect destination domain & requisition ID preservation
+  const targetApex = getApexDomain(params.targetUrl);
+  const finalApex = getApexDomain(params.finalUrl);
+  if (targetApex && finalApex && targetApex !== finalApex) {
+    return {
+      isVerifiedListing: false,
+      isOpen: false,
+      registrationStatus: "unknown",
+      reason: `Redirected from ${targetApex} to an unrelated external domain (${finalApex}).`,
+    };
+  }
+
   const expectedReqId =
     params.requisitionId?.trim() || extractRequisitionIdFromUrl(params.targetUrl);
   const finalReqId = extractRequisitionIdFromUrl(params.finalUrl);
@@ -241,6 +327,17 @@ export function verifyListingAvailabilityFromHtml(params: {
       registrationStatus: "unknown",
       reason: `Redirected from requisition ${expectedReqId} to a different requisition (${finalReqId}).`,
     };
+  }
+  if (expectedReqId && !finalReqId) {
+    const finalLower = params.finalUrl.toLowerCase();
+    if (!finalLower.includes(expectedReqId.toLowerCase())) {
+      return {
+        isVerifiedListing: false,
+        isOpen: false,
+        registrationStatus: "unknown",
+        reason: `Redirect lost expected requisition ID (${expectedReqId}) without listing-specific URL identity.`,
+      };
+    }
   }
 
   if (
@@ -274,9 +371,17 @@ export function verifyListingAvailabilityFromHtml(params: {
     };
   }
 
-  // Validate structured JobPosting JSON-LD expiry BEFORE accepting any structured data
+  // Strong listing identity tokens (computed early so JobPosting nodes can be bound to this listing)
+  const specificTokens = (params.title ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((t) => t.length >= 3 && !GENERIC_TITLE_STOPWORDS.has(t));
+
+  // Validate structured JobPosting JSON-LD ONLY when it matches this specific listing
   const todayIso = new Date().toISOString().slice(0, 10);
-  let hasValidNonExpiredJobPosting = false;
+  const nowMs = Date.now();
+  let hasCorroboratedDirectApplyJobPosting = false;
   const jsonLdMatches = [...params.html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
   for (const m of jsonLdMatches) {
     try {
@@ -288,28 +393,65 @@ export function verifyListingAvailabilityFromHtml(params: {
         : [parsed as Record<string, unknown>];
       for (const node of nodes) {
         if (String(node?.["@type"] ?? "").toLowerCase() !== "jobposting") continue;
-        const validThroughRaw = typeof node.validThrough === "string" ? node.validThrough.slice(0, 10) : null;
-        if (validThroughRaw && /^\d{4}-\d{2}-\d{2}$/.test(validThroughRaw) && validThroughRaw < todayIso) {
-          return {
-            isVerifiedListing: true,
-            isOpen: false,
-            registrationStatus: "closed",
-            reason: `Structured JobPosting validThrough date (${validThroughRaw}) has expired.`,
-          };
+
+        // Bind JobPosting node to this specific vacancy before trusting or expiring from it
+        const nodeIdObj = node.identifier as Record<string, unknown> | string | undefined;
+        const nodeId =
+          typeof nodeIdObj === "string"
+            ? nodeIdObj
+            : typeof nodeIdObj?.value === "string"
+            ? nodeIdObj.value
+            : null;
+        const nodeUrl = typeof node.url === "string" ? node.url : null;
+        const nodeReqId = nodeId ?? (nodeUrl ? extractRequisitionIdFromUrl(nodeUrl) : null);
+        if (expectedReqId && nodeReqId && expectedReqId.toLowerCase() !== nodeReqId.toLowerCase()) {
+          continue; // Belongs to a different requisition
         }
-        hasValidNonExpiredJobPosting = true;
+
+        const nodeTitleLower = String(node.title ?? "").toLowerCase();
+        if (specificTokens.length > 0 && nodeTitleLower) {
+          const matchedNodeTokens = specificTokens.filter((t) => nodeTitleLower.includes(t)).length;
+          const minNeeded = specificTokens.length <= 2 ? specificTokens.length : Math.ceil(specificTokens.length * 0.7);
+          if (matchedNodeTokens < minNeeded && !(expectedReqId && nodeReqId && expectedReqId.toLowerCase() === nodeReqId.toLowerCase())) {
+            continue; // Unrelated JobPosting on the same page
+          }
+        } else if (!expectedReqId || !nodeReqId || expectedReqId.toLowerCase() !== nodeReqId.toLowerCase()) {
+          continue;
+        }
+
+        if (typeof node.validThrough === "string" && node.validThrough.trim()) {
+          const vt = node.validThrough.trim();
+          const parsedMs = vt.length > 10 ? Date.parse(vt) : NaN;
+          if (!Number.isNaN(parsedMs)) {
+            if (parsedMs < nowMs) {
+              return {
+                isVerifiedListing: true,
+                isOpen: false,
+                registrationStatus: "closed",
+                reason: `Structured JobPosting validThrough timestamp (${vt}) has expired.`,
+              };
+            }
+          } else {
+            const datePart = vt.slice(0, 10);
+            if (/^\d{4}-\d{2}-\d{2}$/.test(datePart) && datePart < todayIso) {
+              return {
+                isVerifiedListing: true,
+                isOpen: false,
+                registrationStatus: "closed",
+                reason: `Structured JobPosting validThrough date (${datePart}) has expired.`,
+              };
+            }
+          }
+        }
+
+        if (node.directApply === true) {
+          hasCorroboratedDirectApplyJobPosting = true;
+        }
       }
     } catch {
       // Ignore malformed JSON-LD block
     }
   }
-
-  // Strong listing identity check before trusting availability
-  const specificTokens = (params.title ?? "")
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
-    .split(/\s+/)
-    .filter((t) => t.length >= 3 && !GENERIC_TITLE_STOPWORDS.has(t));
 
   const matchedInHeading = specificTokens.filter((t) => headingAndTitle.includes(t)).length;
   const matchedInBody = specificTokens.filter((t) => readableLower.includes(t)).length;
@@ -351,43 +493,88 @@ export function verifyListingAvailabilityFromHtml(params: {
       attrs
     );
 
-  const activeApplyAnchors = [...params.html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)].some((m) => {
-    const attrs = m[1] ?? "";
-    const text = (m[2] ?? "").replace(/<[^>]+>/g, " ").trim().toLowerCase();
-    if (isDisabledAttrs(attrs)) return false;
-    const hrefMatch = attrs.match(/href\s*=\s*["']([^"']+)["']/i);
-    const href = hrefMatch?.[1] ?? "";
-    if (!/(apply|register|registration|signin\?jobid=)/i.test(`${href} ${text}`)) return false;
+  // Exclude controls inside disabled fieldsets
+  const activeHtml = params.html.replace(
+    /<fieldset\b[^>]*\bdisabled\b[^>]*>[\s\S]*?<\/fieldset>/gi,
+    ""
+  );
+
+  const isBoundHref = (rawHref: string): boolean => {
+    const href = rawHref.trim();
+    if (!href || href === "#" || href.startsWith("#") || /^javascript:/i.test(href)) {
+      return false;
+    }
+    if (/how[-_ ]to[-_ ]apply/i.test(href)) return false;
+
+    if (/^https?:\/\//i.test(href)) {
+      const hrefApex = getApexDomain(href);
+      if (finalApex && hrefApex && hrefApex !== finalApex) {
+        return false; // External unrelated apply domain
+      }
+    }
 
     const hrefReqId = extractRequisitionIdFromUrl(href);
     if (expectedReqId && hrefReqId && hrefReqId.toLowerCase() !== expectedReqId.toLowerCase()) {
-      return false; // Apply link belongs to a different vacancy!
+      return false; // Apply link belongs to a different vacancy
     }
     return true;
+  };
+
+  const activeApplyAnchors = [...activeHtml.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)].some((m) => {
+    const attrs = m[1] ?? "";
+    const text = (m[2] ?? "").replace(/<[^>]+>/g, " ").trim().toLowerCase();
+    if (isDisabledAttrs(attrs)) return false;
+    if (/\bhow to apply\b/i.test(text)) return false;
+    const hrefMatch = attrs.match(/href\s*=\s*["']([^"']+)["']/i);
+    const href = hrefMatch?.[1] ?? "";
+    if (!/(apply|register|registration|signin\?jobid=)/i.test(`${href} ${text}`)) return false;
+    return isBoundHref(href);
   });
 
-  const activeApplyButtons = [...params.html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/gi)].some(
+  // Unbound <button> elements (without formaction/data-href/onclick URL or active submit form) are NOT valid apply controls
+  const activeApplyButtons = [...activeHtml.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/gi)].some(
     (m) => {
       const attrs = m[1] ?? "";
       const text = (m[2] ?? "").replace(/<[^>]+>/g, " ").trim().toLowerCase();
       if (isDisabledAttrs(attrs)) return false;
-      return /\b(apply|apply\s+now|register\s+now|submit\s+application)\b/i.test(text);
+      if (!/\b(apply|apply\s+now|register\s+now|submit\s+application)\b/i.test(text)) return false;
+      const targetAttr = attrs.match(/(?:formaction|data-href|data-url)\s*=\s*["']([^"']+)["']/i)?.[1] ?? "";
+      if (targetAttr) return isBoundHref(targetAttr);
+      return false;
     }
   );
 
-  const activeApplyForms = [...params.html.matchAll(/<form\b([^>]*)>/gi)].some((m) => {
+  const activeApplyForms = [...params.html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)].some((m) => {
     const attrs = m[1] ?? "";
+    const rawBody = m[2] ?? "";
+    if (isDisabledAttrs(attrs)) return false;
     const actionMatch = attrs.match(/action\s*=\s*["']([^"']+)["']/i);
     const action = actionMatch?.[1] ?? "";
     if (!/(apply|register|submit)/i.test(action)) return false;
-    const formReqId = extractRequisitionIdFromUrl(action);
-    if (expectedReqId && formReqId && formReqId.toLowerCase() !== expectedReqId.toLowerCase()) {
-      return false;
-    }
+    if (!isBoundHref(action)) return false;
+
+    // Ensure the form still has at least one non-disabled submit/button control outside disabled fieldsets
+    const strippedBody = rawBody.replace(
+      /<fieldset\b[^>]*\bdisabled\b[^>]*>[\s\S]*?<\/fieldset>/gi,
+      ""
+    );
+    const hadDisabledFieldset = /<fieldset\b[^>]*\bdisabled\b/i.test(rawBody);
+    const activeControls = [...strippedBody.matchAll(/<(button|input)\b([^>]*)>/gi)].filter((ctrl) => {
+      const cAttrs = ctrl[2] ?? "";
+      if (isDisabledAttrs(cAttrs)) return false;
+      if (ctrl[1]?.toLowerCase() === "input") {
+        return /type\s*=\s*["']?(submit|button)["']?/i.test(cAttrs);
+      }
+      return true;
+    });
+    if (hadDisabledFieldset && activeControls.length === 0) return false;
+    const hasAnyControl = /<(button|input)\b/i.test(rawBody);
+    if (hasAnyControl && activeControls.length === 0) return false;
+
     return true;
   });
 
-  if (activeApplyAnchors || activeApplyButtons || activeApplyForms || hasValidNonExpiredJobPosting) {
+  if (activeApplyAnchors || activeApplyButtons || activeApplyForms || hasCorroboratedDirectApplyJobPosting) {
     return {
       isVerifiedListing: true,
       isOpen: true,
@@ -492,23 +679,19 @@ export async function verifyExtractedOpportunity(params: {
       groundingQueries = grounded.groundingQueries;
       groundingUrls = grounded.groundingUrls;
       summary = grounded.result.summary;
-      registrationStatus = grounded.result.registrationStatus;
-      officialDomainVerified =
-        officialDomainVerified || grounded.result.officialDomainVerified;
 
-      // Enforce honesty: never mark officially_verified without at least 1 real URL citation
-      const hasCorroboratingUrl =
-        grounded.groundingUrls.length > 0 ||
-        grounded.result.evidence.some((e) => Boolean(sanitizeExternalUrl(e.sourceUrl)));
+      // Grounding discovers corroborating evidence; it must NEVER bypass deterministic availability/authenticity verification
+      const hasCorroboratingOfficialGroundingUrl = grounded.groundingUrls.some(
+        (u) => classifySourceUrlType(u, params.candidate.organization ?? null) === "official"
+      );
+      if (hasCorroboratingOfficialGroundingUrl) {
+        officialDomainVerified = true;
+      }
 
-      if (grounded.result.verificationStatus === "officially_verified" && (!hasCorroboratingUrl || isSignInOrAuthUrl(primaryUrl))) {
-        status = "partially_verified";
-      } else {
-        status = grounded.result.verificationStatus;
+      if (status !== "suspicious") {
+        status = officialDomainVerified ? "partially_verified" : "unverified";
       }
-      if (registrationStatus === "open" && status !== "officially_verified") {
-        registrationStatus = "unknown";
-      }
+      registrationStatus = "unknown";
 
       for (const ev of grounded.result.evidence) {
         const cleanUrl = sanitizeExternalUrl(ev.sourceUrl);
@@ -539,7 +722,6 @@ export async function verifyExtractedOpportunity(params: {
     primaryUrl &&
     officialDomainVerified &&
     status !== "suspicious" &&
-    status !== "officially_verified" &&
     !isSignInOrAuthUrl(primaryUrl) &&
     !isGenericLandingPageCandidate(params.candidate.title, primaryUrl)
   ) {

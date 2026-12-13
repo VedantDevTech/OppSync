@@ -418,7 +418,7 @@ export async function persistCrossVerifiedSocialCandidate(params: {
         url: primaryUrl,
         moduleName: "social",
       });
-      if (ext.ok && ext.data && (hostType === "official" || hostType === "partner")) {
+      if (ext.ok && ext.data && hostType === "official") {
         const check = verifyListingAvailabilityFromHtml({
           title: params.candidate.title ?? "",
           targetUrl: primaryUrl,
