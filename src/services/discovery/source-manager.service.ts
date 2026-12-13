@@ -1160,7 +1160,11 @@ export async function runCareerSourceScan(
             domain_type: source.domain_type,
             source_id: source.id,
             canonical_url: listingUrl,
-            application_url: c.applicationUrl ?? listingUrl,
+            application_url:
+              verification.verifiedApplicationUrl ??
+              (verification.status === "officially_verified"
+                ? listingUrl
+                : c.applicationUrl ?? listingUrl),
             title: c.title ?? "Internship Listing",
             company_name: c.organization ?? source.organization_name,
             role_category: c.subcategory,

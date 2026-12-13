@@ -204,6 +204,7 @@ export interface VerificationResultPayload {
   groundingUrls: string[];
   summary: string;
   lastVerifiedAt: string;
+  verifiedApplicationUrl?: string | null;
 }
 
 export interface EligibilityAnalysisPayload {

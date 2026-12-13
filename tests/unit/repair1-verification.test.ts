@@ -539,3 +539,223 @@ describe("Repair 1.2 — Explicit Trust, Listing-Bound Controls & Scoped Groundi
     }
   });
 });
+
+describe("Repair 1.2 Closure — Nexa Review Corrections", () => {
+  it("Nexa-1: enforces exact ATS host+tenant pairs, exact listing ID binding, complete event path segments, and ATS cross-tenant rejection", () => {
+    // Reject tenant-name prefix and cross-provider tenant slug transfer
+    expect(classifySourceUrlType("https://boards.greenhouse.io/stripe-fake/jobs/123", "Stripe")).not.toBe("official");
+    expect(classifySourceUrlType("https://jobs.lever.co/stripe/jobs/123", "Stripe")).not.toBe("official");
+
+    // Reject arbitrary substring (?ref=123) or two-word aria-label binding on generic /apply
+    const substringRef = verifyListingAvailabilityFromHtml({
+      title: "Backend Intern",
+      targetUrl: "https://careers.google.com/jobs/results/123",
+      finalUrl: "https://careers.google.com/jobs/results/123",
+      statusCode: 200,
+      requisitionId: "123",
+      html: `<html><title>Backend Intern</title><body><h1>Backend Intern 123</h1><a href="/apply?ref=123" aria-label="Backend Intern">Apply</a></body></html>`,
+    });
+    expect(substringRef.isOpen).toBe(false);
+
+    // Reject raw event path prefix collision (/events/summit vs /events/summit-fake/register)
+    const prefixCollision = verifyListingAvailabilityFromHtml({
+      title: "AWS Summit",
+      targetUrl: "https://aws.amazon.com/events/summit",
+      finalUrl: "https://aws.amazon.com/events/summit",
+      statusCode: 200,
+      html: `<html><title>AWS Summit</title><body><h1>AWS Summit</h1><a href="/events/summit-fake/register">Register</a></body></html>`,
+    });
+    expect(prefixCollision.isOpen).toBe(false);
+
+    // Reject cross-tenant ATS apply link sharing greenhouse.io apex
+    const crossTenantAts = verifyListingAvailabilityFromHtml({
+      title: "Backend Intern",
+      targetUrl: "https://boards.greenhouse.io/stripe/jobs/123",
+      finalUrl: "https://boards.greenhouse.io/stripe/jobs/123",
+      statusCode: 200,
+      requisitionId: "123",
+      html: `<html><title>Backend Intern</title><body><h1>Backend Intern 123</h1><a href="https://boards.greenhouse.io/othercompany/jobs/123/apply">Apply</a></body></html>`,
+    });
+    expect(crossTenantAts.isOpen).toBe(false);
+
+    // Positive control: documented hidden input form binding + complete event segment
+    const formHiddenBinding = verifyListingAvailabilityFromHtml({
+      title: "Backend Intern",
+      targetUrl: "https://careers.google.com/jobs/results/123",
+      finalUrl: "https://careers.google.com/jobs/results/123",
+      statusCode: 200,
+      requisitionId: "123",
+      html: `<html><title>Backend Intern</title><body><h1>Backend Intern 123</h1><form action="/apply"><input type="hidden" name="jobId" value="123" /><button type="submit">Apply</button></form></body></html>`,
+    });
+    expect(formHiddenBinding.isOpen).toBe(true);
+    expect(formHiddenBinding.registrationStatus).toBe("open");
+  });
+
+  it("Nexa-2: valid official posting must not lend verified status to an unrelated candidate applicationUrl", async () => {
+    const fSpy = vi.spyOn(ssrf, "safeFetchPublicWebPage").mockResolvedValue({
+      statusCode: 200,
+      finalUrl: "https://careers.google.com/jobs/results/123",
+      redirectCount: 0,
+      contentType: "text/html",
+      bodyText: `<html><title>Software Intern</title><body><h1>Software Intern 123</h1><a href="https://careers.google.com/jobs/results/123/apply">Apply Now</a></body></html>`,
+    });
+
+    try {
+      const res = await verifyExtractedOpportunity({
+        supabase: {} as never,
+        userId: "u1",
+        submittedUrl: "https://careers.google.com/jobs/results/123",
+        enableGroundingSearch: false,
+        candidate: {
+          title: "Software Intern",
+          organization: "Google",
+          category: "Internship",
+          subcategory: null,
+          shortDescription: null,
+          detailedBrief: {
+            overview: null,
+            eligibilitySummary: null,
+            requiredSkillsSummary: null,
+            benefitsSummary: null,
+            importantDatesSummary: null,
+            applicationProcessSummary: null,
+            importantInstructions: [],
+            recommendedNextAction: null,
+          },
+          detailedDescription: null,
+          officialWebsite: "https://careers.google.com/jobs/results/123",
+          applicationUrl: "https://unrelated-apply.com/steal-apply",
+          sourceUrls: ["https://careers.google.com/jobs/results/123"],
+          eligibility: {
+            education: [],
+            degrees: [],
+            graduationYears: [],
+            academicYears: [],
+            eligibleBranches: [],
+            academicScoreRequirement: null,
+            requiredSkills: [],
+            preferredSkills: [],
+            experience: null,
+            locationRestrictions: null,
+            workAuthorization: null,
+            ageRequirement: null,
+            additionalRequirements: [],
+          },
+          importantDates: [],
+          location: "Bengaluru",
+          participationMode: null,
+          stipend: null,
+          salary: null,
+          prize: null,
+          registrationFee: null,
+          isFree: null,
+          currency: null,
+          travelSupport: null,
+          accommodationSupport: null,
+          duration: null,
+          teamSize: null,
+          rounds: [],
+          applicationInstructions: [],
+          submissionRequirements: [],
+          contactInfo: null,
+          tags: ["req:123"],
+          missingFields: [],
+          warnings: [],
+          aiRecommendations: [],
+        },
+      });
+
+      expect(res.status).toBe("officially_verified");
+      expect(res.registrationStatus).toBe("open");
+      expect(res.verifiedApplicationUrl).toBe("https://careers.google.com/jobs/results/123/apply");
+      const unverifiedAppEv = res.evidence.find(
+        (e) => e.field === "applicationLink" && e.value === "https://unrelated-apply.com/steal-apply"
+      );
+      expect(unverifiedAppEv?.verificationStatus).not.toBe("verified");
+    } finally {
+      fSpy.mockRestore();
+    }
+  });
+
+  it("Nexa-3: passes corroboratedDomains consistently to initial classifier", async () => {
+    const fSpy = vi.spyOn(ssrf, "safeFetchPublicWebPage").mockResolvedValue({
+      statusCode: 200,
+      finalUrl: "https://careers.newpartner.io/jobs/555",
+      redirectCount: 0,
+      contentType: "text/html",
+      bodyText: `<html><title>Cloud Intern</title><body><h1>Cloud Intern 555</h1><a href="/jobs/555/apply">Apply</a></body></html>`,
+    });
+
+    try {
+      const res = await verifyExtractedOpportunity({
+        supabase: {} as never,
+        userId: "u1",
+        submittedUrl: "https://careers.newpartner.io/jobs/555",
+        enableGroundingSearch: false,
+        corroboratedDomains: ["careers.newpartner.io"],
+        candidate: {
+          title: "Cloud Intern",
+          organization: "NewPartner",
+          category: "Internship",
+          subcategory: null,
+          shortDescription: null,
+          detailedBrief: {
+            overview: null,
+            eligibilitySummary: null,
+            requiredSkillsSummary: null,
+            benefitsSummary: null,
+            importantDatesSummary: null,
+            applicationProcessSummary: null,
+            importantInstructions: [],
+            recommendedNextAction: null,
+          },
+          detailedDescription: null,
+          officialWebsite: "https://careers.newpartner.io/jobs/555",
+          applicationUrl: "https://careers.newpartner.io/jobs/555",
+          sourceUrls: ["https://careers.newpartner.io/jobs/555"],
+          eligibility: {
+            education: [],
+            degrees: [],
+            graduationYears: [],
+            academicYears: [],
+            eligibleBranches: [],
+            academicScoreRequirement: null,
+            requiredSkills: [],
+            preferredSkills: [],
+            experience: null,
+            locationRestrictions: null,
+            workAuthorization: null,
+            ageRequirement: null,
+            additionalRequirements: [],
+          },
+          importantDates: [],
+          location: "Remote",
+          participationMode: null,
+          stipend: null,
+          salary: null,
+          prize: null,
+          registrationFee: null,
+          isFree: null,
+          currency: null,
+          travelSupport: null,
+          accommodationSupport: null,
+          duration: null,
+          teamSize: null,
+          rounds: [],
+          applicationInstructions: [],
+          submissionRequirements: [],
+          contactInfo: null,
+          tags: ["req:555"],
+          missingFields: [],
+          warnings: [],
+          aiRecommendations: [],
+        },
+      });
+      expect(res.officialDomainVerified).toBe(true);
+      expect(res.status).toBe("officially_verified");
+      expect(res.verifiedApplicationUrl).toBe("https://careers.newpartner.io/jobs/555/apply");
+    } finally {
+      fSpy.mockRestore();
+    }
+  });
+});

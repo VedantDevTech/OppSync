@@ -39,7 +39,7 @@ const SUSPICIOUS_SHORTENERS = new Set([
 const TRUSTED_ORG_DOMAIN_MAP: Array<{
   orgBrands: string[];
   hosts: string[];
-  atsTenants?: string[];
+  atsHostTenants?: Array<{ host: string; tenant: string }>;
 }> = [
   { orgBrands: ["amazon", "aws"], hosts: ["amazon.jobs", "aws.amazon.com"] },
   {
@@ -59,19 +59,63 @@ const TRUSTED_ORG_DOMAIN_MAP: Array<{
   { orgBrands: ["meta", "facebook"], hosts: ["metacareers.com", "developers.facebook.com"] },
   { orgBrands: ["adobe"], hosts: ["careers.adobe.com"] },
   { orgBrands: ["thales"], hosts: ["careers.thalesgroup.com"] },
-  { orgBrands: ["stripe"], hosts: ["stripe.com"], atsTenants: ["stripe"] },
-  { orgBrands: ["openai"], hosts: ["openai.com"], atsTenants: ["openai"] },
-  { orgBrands: ["anthropic"], hosts: ["anthropic.com"], atsTenants: ["anthropic"] },
-  { orgBrands: ["databricks"], hosts: ["databricks.com"], atsTenants: ["databricks"] },
-  { orgBrands: ["figma"], hosts: ["figma.com"], atsTenants: ["figma"] },
-  { orgBrands: ["vercel"], hosts: ["vercel.com"], atsTenants: ["vercel"] },
-  { orgBrands: ["cloudflare"], hosts: ["cloudflare.com"], atsTenants: ["cloudflare"] },
-  { orgBrands: ["razorpay"], hosts: ["razorpay.com"], atsTenants: ["razorpay"] },
-  { orgBrands: ["postman"], hosts: ["postman.com"], atsTenants: ["postman"] },
-  { orgBrands: ["browserstack"], hosts: ["browserstack.com"], atsTenants: ["browserstack"] },
+  {
+    orgBrands: ["stripe"],
+    hosts: ["stripe.com"],
+    atsHostTenants: [{ host: "boards.greenhouse.io", tenant: "stripe" }],
+  },
+  {
+    orgBrands: ["openai"],
+    hosts: ["openai.com"],
+    atsHostTenants: [{ host: "jobs.lever.co", tenant: "openai" }],
+  },
+  {
+    orgBrands: ["anthropic"],
+    hosts: ["anthropic.com"],
+    atsHostTenants: [{ host: "boards.greenhouse.io", tenant: "anthropic" }],
+  },
+  {
+    orgBrands: ["databricks"],
+    hosts: ["databricks.com"],
+    atsHostTenants: [{ host: "boards.greenhouse.io", tenant: "databricks" }],
+  },
+  {
+    orgBrands: ["figma"],
+    hosts: ["figma.com"],
+    atsHostTenants: [{ host: "boards.greenhouse.io", tenant: "figma" }],
+  },
+  {
+    orgBrands: ["vercel"],
+    hosts: ["vercel.com"],
+    atsHostTenants: [{ host: "boards.greenhouse.io", tenant: "vercel" }],
+  },
+  {
+    orgBrands: ["cloudflare"],
+    hosts: ["cloudflare.com"],
+    atsHostTenants: [{ host: "boards.greenhouse.io", tenant: "cloudflare" }],
+  },
+  {
+    orgBrands: ["razorpay"],
+    hosts: ["razorpay.com"],
+    atsHostTenants: [{ host: "boards.greenhouse.io", tenant: "razorpay" }],
+  },
+  {
+    orgBrands: ["postman"],
+    hosts: ["postman.com"],
+    atsHostTenants: [{ host: "boards.greenhouse.io", tenant: "postman" }],
+  },
+  {
+    orgBrands: ["browserstack"],
+    hosts: ["browserstack.com"],
+    atsHostTenants: [{ host: "boards.greenhouse.io", tenant: "browserstack" }],
+  },
   { orgBrands: ["github"], hosts: ["github.com", "github.careers"] },
   { orgBrands: ["nvidia"], hosts: ["nvidia.com", "nvidia.wd5.myworkdayjobs.com"] },
-  { orgBrands: ["atlassian"], hosts: ["atlassian.com"], atsTenants: ["atlassian"] },
+  {
+    orgBrands: ["atlassian"],
+    hosts: ["atlassian.com"],
+    atsHostTenants: [{ host: "jobs.lever.co", tenant: "atlassian" }],
+  },
   { orgBrands: ["mit"], hosts: ["mit.edu"] },
   { orgBrands: ["stanford"], hosts: ["stanford.edu"] },
   { orgBrands: ["iitb"], hosts: ["iitb.ac.in"] },
@@ -162,14 +206,19 @@ export function classifySourceUrlType(
       brandTokens.some((b) => entry.orgBrands.includes(b))
     );
 
-    // 1. Trusted ATS tenant check FIRST (explicit org->tenant association or corroborated tenant)
+    // 1. Trusted ATS tenant check FIRST (exact allowlisted host+tenant pair or corroborated tenant)
     if (ATS_TENANT_HOSTS.has(host)) {
       const tenant = pathLower.split("/").filter(Boolean)[0] ?? "";
       if (tenant) {
-        if (corroboratedTenants.has(tenant)) return "official";
+        if (
+          corroboratedTenants.has(`${host}:${tenant}`) ||
+          corroboratedTenants.has(tenant)
+        ) {
+          return "official";
+        }
         const isExplicitTenant = matchingOrgEntries.some((entry) =>
-          (entry.atsTenants ?? []).some(
-            (t) => tenant === t || tenant.startsWith(`${t}-`)
+          (entry.atsHostTenants ?? []).some(
+            (pair) => pair.host === host && pair.tenant === tenant
           )
         );
         if (isExplicitTenant) return "official";
@@ -179,10 +228,18 @@ export function classifySourceUrlType(
     if (host.endsWith(".myworkdayjobs.com")) {
       const sub = host.split(".")[0] ?? "";
       if (sub) {
-        if (corroboratedTenants.has(sub)) return "official";
-        const isExplicitWorkday = matchingOrgEntries.some((entry) =>
-          entry.hosts.includes(host) ||
-          (entry.atsTenants ?? []).some((t) => sub === t || sub.startsWith(`${t}-`))
+        if (
+          corroboratedTenants.has(`${host}:${sub}`) ||
+          corroboratedTenants.has(sub)
+        ) {
+          return "official";
+        }
+        const isExplicitWorkday = matchingOrgEntries.some(
+          (entry) =>
+            entry.hosts.includes(host) ||
+            (entry.atsHostTenants ?? []).some(
+              (pair) => pair.host === host && pair.tenant === sub
+            )
         );
         if (isExplicitWorkday) return "official";
       }
@@ -319,6 +376,7 @@ export function verifyListingAvailabilityFromHtml(params: {
   isOpen: boolean;
   registrationStatus: RegistrationStatus;
   reason: string;
+  verifiedApplyUrl?: string | null;
 } {
   if (params.statusCode >= 400) {
     return {
@@ -532,78 +590,109 @@ export function verifyListingAvailabilityFromHtml(params: {
     ""
   );
 
-  const finalPathNormalized = (() => {
+  const finalUrlObj = (() => {
     try {
-      return new URL(params.finalUrl, "https://example.com").pathname.replace(/\/+$/, "");
+      return new URL(params.finalUrl, "https://example.com");
     } catch {
-      return "";
+      return null;
     }
   })();
+  const finalHost = finalUrlObj?.hostname.toLowerCase().replace(/^www\./, "") ?? "";
+  const finalSegments = (finalUrlObj?.pathname ?? "").split("/").filter(Boolean);
+  const finalAtsTenant = ATS_TENANT_HOSTS.has(finalHost) ? (finalSegments[0] ?? "").toLowerCase() : null;
 
-  const isBoundHref = (
+  const hasExactAttrListingId = (attrs: string, expectedId: string): boolean => {
+    const idAttr = attrs.match(
+      /\bdata-(?:job|requisition|posting|listing)-?id\s*=\s*["']([^"']+)["']/i
+    )?.[1];
+    return Boolean(idAttr && idAttr.trim().toLowerCase() === expectedId.toLowerCase());
+  };
+
+  const hasExactFormHiddenListingId = (formBody: string, expectedId: string): boolean => {
+    const hiddenInputs = [...formBody.matchAll(/<input\b([^>]*)>/gi)];
+    return hiddenInputs.some((m) => {
+      const iAttrs = m[1] ?? "";
+      if (!/type\s*=\s*["']?hidden["']?/i.test(iAttrs)) return false;
+      const name = iAttrs.match(/name\s*=\s*["']([^"']+)["']/i)?.[1]?.toLowerCase() ?? "";
+      const val = iAttrs.match(/value\s*=\s*["']([^"']+)["']/i)?.[1]?.trim().toLowerCase() ?? "";
+      return (
+        ["jobid", "requisitionid", "postingid", "listingid", "gh_jid", "id"].includes(name) &&
+        val === expectedId.toLowerCase()
+      );
+    });
+  };
+
+  const resolveBoundHref = (
     rawHref: string,
     controlAttrs = "",
-    controlText = ""
-  ): boolean => {
+    formBody = ""
+  ): string | null => {
     const href = rawHref.trim();
     if (!href || href === "#" || href.startsWith("#") || /^(?:javascript|mailto|tel|data):/i.test(href)) {
-      return false;
+      return null;
     }
-    if (/how[-_ ]to[-_ ]apply/i.test(href)) return false;
+    if (/how[-_ ]to[-_ ]apply/i.test(href)) return null;
 
     let resolved: URL;
     try {
       resolved = new URL(href, params.finalUrl);
     } catch {
-      return false;
+      return null;
     }
     if (resolved.protocol !== "http:" && resolved.protocol !== "https:") {
-      return false;
+      return null;
     }
 
+    const resolvedHost = resolved.hostname.toLowerCase().replace(/^www\./, "");
     const hrefApex = getApexDomain(resolved.href);
     if (finalApex && hrefApex && hrefApex !== finalApex) {
-      return false; // External unrelated apply domain (including //evil.com/apply)
+      return null; // External unrelated apply domain (including //evil.com/apply)
+    }
+
+    const resolvedSegments = resolved.pathname.split("/").filter(Boolean);
+    if (finalAtsTenant) {
+      // Multi-tenant ATS hosts share an apex; require exact host + exact tenant match
+      const resolvedTenant = (resolvedSegments[0] ?? "").toLowerCase();
+      if (resolvedHost !== finalHost || resolvedTenant !== finalAtsTenant) {
+        return null;
+      }
     }
 
     const hrefReqId = extractRequisitionIdFromUrl(resolved.href);
     if (expectedReqId && hrefReqId && hrefReqId.toLowerCase() !== expectedReqId.toLowerCase()) {
-      return false; // Apply link belongs to a different vacancy
+      return null; // Apply link belongs to a different vacancy
     }
 
-    // Require listing-specific binding when expectedReqId is present
+    // Require exact parsed listing identifier or documented listing-specific form/attribute binding
     if (expectedReqId) {
-      const expectedLower = expectedReqId.toLowerCase();
-      const urlMatchesExpected = resolved.href.toLowerCase().includes(expectedLower);
-      const attrMatchesExpected = controlAttrs.toLowerCase().includes(expectedLower);
-      const tokenMatchesUrl =
-        specificTokens.length > 0 &&
-        specificTokens.filter((t) => resolved.pathname.toLowerCase().includes(t)).length >=
-          Math.min(2, specificTokens.length);
-      const tokenMatchesAttrs =
-        specificTokens.length > 0 &&
-        specificTokens.filter((t) =>
-          `${controlAttrs} ${controlText}`.toLowerCase().includes(t)
-        ).length >= Math.min(2, specificTokens.length);
+      const urlHasExactParsedId = Boolean(
+        hrefReqId && hrefReqId.toLowerCase() === expectedReqId.toLowerCase()
+      );
+      const attrHasExactId = hasExactAttrListingId(controlAttrs, expectedReqId);
+      const formHasExactId = formBody
+        ? hasExactFormHiddenListingId(formBody, expectedReqId)
+        : false;
 
-      if (!urlMatchesExpected && !attrMatchesExpected && !tokenMatchesUrl && !tokenMatchesAttrs) {
-        return false; // Generic /apply link without listing-specific binding
+      if (!urlHasExactParsedId && !attrHasExactId && !formHasExactId) {
+        return null;
       }
-    } else if (finalPathNormalized && finalPathNormalized !== "/") {
-      // Event/hackathon or non-ID listing: preserve flows under the listing path or containing listing tokens
-      const resolvedPath = resolved.pathname.replace(/\/+$/, "");
-      const underListingPath = resolvedPath.startsWith(finalPathNormalized);
-      const sharesListingTokens =
-        specificTokens.length > 0 &&
-        specificTokens.filter((t) => resolvedPath.toLowerCase().includes(t)).length >=
-          Math.min(2, specificTokens.length);
-      if (!underListingPath && !sharesListingTokens) {
-        return false;
+    } else if (finalSegments.length > 0) {
+      // Event/hackathon or non-ID listing: require complete path-segment match on same host
+      if (finalHost && resolvedHost !== finalHost) {
+        return null;
+      }
+      const matchesCompleteSegments =
+        resolvedSegments.length >= finalSegments.length &&
+        finalSegments.every((seg, idx) => resolvedSegments[idx]?.toLowerCase() === seg.toLowerCase());
+      if (!matchesCompleteSegments) {
+        return null;
       }
     }
 
-    return true;
+    return resolved.href;
   };
+
+  let matchedApplyUrl: string | null = null;
 
   const activeApplyAnchors = [...activeHtml.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)].some((m) => {
     const attrs = m[1] ?? "";
@@ -613,7 +702,9 @@ export function verifyListingAvailabilityFromHtml(params: {
     const hrefMatch = attrs.match(/href\s*=\s*["']([^"']+)["']/i);
     const href = hrefMatch?.[1] ?? "";
     if (!/(apply|register|registration|signin\?jobid=)/i.test(`${href} ${text}`)) return false;
-    return isBoundHref(href, attrs, text);
+    const bound = resolveBoundHref(href, attrs);
+    if (bound && !matchedApplyUrl) matchedApplyUrl = bound;
+    return Boolean(bound);
   });
 
   // Unbound <button> elements (without formaction/data-href/data-url or active submit form) are NOT valid apply controls
@@ -624,7 +715,11 @@ export function verifyListingAvailabilityFromHtml(params: {
       if (isDisabledAttrs(attrs)) return false;
       if (!/\b(apply|apply\s+now|register\s+now|submit\s+application)\b/i.test(text)) return false;
       const targetAttr = attrs.match(/(?:formaction|data-href|data-url)\s*=\s*["']([^"']+)["']/i)?.[1] ?? "";
-      if (targetAttr) return isBoundHref(targetAttr, attrs, text);
+      if (targetAttr) {
+        const bound = resolveBoundHref(targetAttr, attrs);
+        if (bound && !matchedApplyUrl) matchedApplyUrl = bound;
+        return Boolean(bound);
+      }
       return false;
     }
   );
@@ -636,7 +731,8 @@ export function verifyListingAvailabilityFromHtml(params: {
     const actionMatch = attrs.match(/action\s*=\s*["']([^"']+)["']/i);
     const action = actionMatch?.[1] ?? "";
     if (!/(apply|register|submit)/i.test(action)) return false;
-    if (!isBoundHref(action, attrs, "")) return false;
+    const bound = resolveBoundHref(action, attrs, rawBody);
+    if (!bound) return false;
 
     // Ensure the form still has at least one non-disabled submit/button control outside disabled fieldsets
     const strippedBody = rawBody.replace(
@@ -656,6 +752,7 @@ export function verifyListingAvailabilityFromHtml(params: {
     const hasAnyControl = /<(button|input)\b/i.test(rawBody);
     if (hasAnyControl && activeControls.length === 0) return false;
 
+    if (!matchedApplyUrl) matchedApplyUrl = bound;
     return true;
   });
 
@@ -665,6 +762,7 @@ export function verifyListingAvailabilityFromHtml(params: {
       isOpen: true,
       registrationStatus: "open",
       reason: "Official listing identity matched with active, non-disabled application evidence.",
+      verifiedApplyUrl: matchedApplyUrl ?? params.finalUrl,
     };
   }
 
@@ -683,7 +781,13 @@ export async function verifyExtractedOpportunity(params: {
   submittedUrl?: string | null;
   enableGroundingSearch?: boolean;
   corroboratedDomains?: string[];
+  corroboratedAtsTenants?: string[];
 }): Promise<VerificationResultPayload> {
+  const trustOptions = {
+    corroboratedDomains: params.corroboratedDomains,
+    corroboratedAtsTenants: params.corroboratedAtsTenants,
+  };
+  let verifiedApplicationUrl: string | null = null;
   const nowIso = new Date().toISOString();
   const safeSubmitted = sanitizeExternalUrl(params.submittedUrl);
   const safeAppUrl = sanitizeExternalUrl(params.candidate.applicationUrl);
@@ -709,7 +813,8 @@ export async function verifyExtractedOpportunity(params: {
   if (primaryUrl) {
     const srcType = classifySourceUrlType(
       primaryUrl,
-      params.candidate.organization
+      params.candidate.organization,
+      trustOptions
     );
     if (hasSuspiciousUrlSignals(primaryUrl)) {
       status = "suspicious";
@@ -719,18 +824,21 @@ export async function verifyExtractedOpportunity(params: {
       officialDomainVerified = true;
       status = "partially_verified";
       summary =
-        "Primary source matches organization/institutional domain pattern.";
+        "Primary source matches explicit/corroborated organization domain; listing availability verification pending.";
+    } else {
+      summary =
+        "Source domain is not an explicitly corroborated official host; keeping unverified until corroborated.";
     }
 
+    // Never mark an unvalidated candidate applicationUrl as verified merely because primaryUrl is official
     evidence.push({
       field: "applicationLink",
       value: safeAppUrl ?? primaryUrl,
       sourceUrl: primaryUrl,
       sourceType: srcType,
-      evidenceExcerpt: "Submitted / extracted registration reference link.",
+      evidenceExcerpt: "Extracted application reference link (pending listing-control validation).",
       retrievedAt: nowIso,
-      verificationStatus:
-        srcType === "official" ? "verified" : "partially_verified",
+      verificationStatus: "unconfirmed",
     });
   }
 
@@ -740,7 +848,7 @@ export async function verifyExtractedOpportunity(params: {
       value: primaryDeadline,
       sourceUrl: primaryUrl,
       sourceType: primaryUrl
-        ? classifySourceUrlType(primaryUrl, params.candidate.organization)
+        ? classifySourceUrlType(primaryUrl, params.candidate.organization, trustOptions)
         : "user_uploaded",
       evidenceExcerpt:
         params.candidate.importantDates[0]?.evidenceExcerpt ??
@@ -771,15 +879,19 @@ export async function verifyExtractedOpportunity(params: {
       const hasCorroboratingOfficialGroundingUrl = Boolean(
         primaryUrl &&
           primaryApex &&
-          classifySourceUrlType(primaryUrl, params.candidate.organization ?? null, {
-            corroboratedDomains: params.corroboratedDomains,
-          }) === "official" &&
+          classifySourceUrlType(
+            primaryUrl,
+            params.candidate.organization ?? null,
+            trustOptions
+          ) === "official" &&
           grounded.groundingUrls.some(
             (u) =>
               getApexDomain(u) === primaryApex &&
-              classifySourceUrlType(u, params.candidate.organization ?? null, {
-                corroboratedDomains: params.corroboratedDomains,
-              }) === "official"
+              classifySourceUrlType(
+                u,
+                params.candidate.organization ?? null,
+                trustOptions
+              ) === "official"
           )
       );
       if (hasCorroboratingOfficialGroundingUrl) {
@@ -828,7 +940,7 @@ export async function verifyExtractedOpportunity(params: {
       const finalHostType = classifySourceUrlType(
         pageRes.finalUrl,
         params.candidate.organization ?? null,
-        { corroboratedDomains: params.corroboratedDomains }
+        trustOptions
       );
       if (finalHostType !== "official") {
         status = "unverified";
@@ -851,6 +963,7 @@ export async function verifyExtractedOpportunity(params: {
           registrationStatus = "closed";
         } else if (check.isVerifiedListing && check.isOpen) {
           status = "officially_verified";
+          verifiedApplicationUrl = check.verifiedApplyUrl ?? pageRes.finalUrl;
           if (!primaryDeadline || primaryDeadline >= nowIso.slice(0, 10)) {
             registrationStatus = "open";
           }
@@ -863,6 +976,40 @@ export async function verifyExtractedOpportunity(params: {
             retrievedAt: nowIso,
             verificationStatus: "verified",
           });
+          evidence.push({
+            field: "applicationLink",
+            value: verifiedApplicationUrl,
+            sourceUrl: verifiedApplicationUrl,
+            sourceType: "official",
+            evidenceExcerpt: "Validated listing-bound application control.",
+            retrievedAt: nowIso,
+            verificationStatus: "verified",
+          });
+          if (
+            safeAppUrl &&
+            safeAppUrl !== verifiedApplicationUrl &&
+            getApexDomain(safeAppUrl) !== getApexDomain(verifiedApplicationUrl)
+          ) {
+            conflicts.push({
+              field: "applicationUrl",
+              recommendedValue: verifiedApplicationUrl,
+              reason: "Extracted applicationUrl points to an unrelated domain and was not verified.",
+              values: [
+                {
+                  value: safeAppUrl,
+                  sourceUrl: safeAppUrl,
+                  sourceType: "third_party",
+                  observedAt: nowIso,
+                },
+                {
+                  value: verifiedApplicationUrl,
+                  sourceUrl: verifiedApplicationUrl,
+                  sourceType: "official",
+                  observedAt: nowIso,
+                },
+              ],
+            });
+          }
         } else if (check.isVerifiedListing) {
           status = "officially_verified";
           registrationStatus = "unknown";
@@ -894,6 +1041,7 @@ export async function verifyExtractedOpportunity(params: {
     groundingUrls,
     summary,
     lastVerifiedAt: nowIso,
+    verifiedApplicationUrl,
   };
 }
 
