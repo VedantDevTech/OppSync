@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { analyzeDeadline } from "@/lib/utils/deadlines";
+import { evaluateLocationMatch } from "@/services/discovery/relevance-filter";
 import { findPotentialDuplicates } from "@/services/opportunity.service";
 import type { CareerProfile, UserProfile } from "@/types/database";
 import type {
@@ -413,30 +414,46 @@ export function evaluateEligibilityAgainstProfile(
     }
   }
 
-  // 3. Location restrictions
+  // 3. Location restrictions (aligned with shared relevance-filter geography rules)
   if (elig.locationRestrictions) {
     const userLoc = [profile?.city, profile?.country]
       .filter(Boolean)
       .join(", ");
     if (userLoc) {
-      const normLoc = elig.locationRestrictions.toLowerCase();
-      const countryMatch =
-        profile?.country && normLoc.includes(profile.country.toLowerCase());
-      const remoteMatch =
-        normLoc.includes("remote") ||
-        normLoc.includes("global") ||
-        normLoc.includes("worldwide");
-      const matched = Boolean(countryMatch || remoteMatch);
-      if (!matched) hasUnclearOrMissing = true;
-      reasons.push({
-        criterion: "Location Eligibility",
-        requirement: elig.locationRestrictions,
-        userValue: userLoc,
-        outcome: matched ? "matches" : "needs_confirmation",
-        explanation: matched
-          ? `Your location (${userLoc}) aligns with ${elig.locationRestrictions}.`
-          : `Check location rules (${elig.locationRestrictions}) against ${userLoc}.`,
+      const locEval = evaluateLocationMatch(elig.locationRestrictions, {
+        preferredCountries: profile?.country ? [profile.country] : [],
+        preferredLocations: [profile?.city, profile?.country, "Remote"].filter(
+          (x): x is string => Boolean(x)
+        ),
+        allowRemote: true,
       });
+      if (locEval.decision === "mismatch") {
+        hasHardMismatch = true;
+        reasons.push({
+          criterion: "Location Eligibility",
+          requirement: elig.locationRestrictions,
+          userValue: userLoc,
+          outcome: "mismatch",
+          explanation: locEval.reason,
+        });
+      } else if (locEval.decision === "match") {
+        reasons.push({
+          criterion: "Location Eligibility",
+          requirement: elig.locationRestrictions,
+          userValue: userLoc,
+          outcome: "matches",
+          explanation: `Your location (${userLoc}) aligns with ${elig.locationRestrictions}.`,
+        });
+      } else {
+        hasUnclearOrMissing = true;
+        reasons.push({
+          criterion: "Location Eligibility",
+          requirement: elig.locationRestrictions,
+          userValue: userLoc,
+          outcome: "needs_confirmation",
+          explanation: locEval.reason,
+        });
+      }
     } else {
       hasUnclearOrMissing = true;
       reasons.push({
