@@ -17,175 +17,101 @@ interface CountryDatasetEntry {
   cities: string[];
 }
 
-const COUNTRY_DATASET: CountryDatasetEntry[] = [
-  {
-    code: "IND",
+const ISO_ALPHA2_TO_ALPHA3: Record<string, string> = {
+  AF: "AFG", AL: "ALB", DZ: "DZA", AD: "AND", AO: "AGO", AR: "ARG", AM: "ARM", AU: "AUS",
+  AT: "AUT", AZ: "AZE", BH: "BHR", BD: "BGD", BY: "BLR", BE: "BEL", BO: "BOL", BA: "BIH",
+  BW: "BWA", BR: "BRA", BG: "BGR", KH: "KHM", CM: "CMR", CA: "CAN", CL: "CHL", CN: "CHN",
+  CO: "COL", CR: "CRI", HR: "HRV", CU: "CUB", CY: "CYP", CZ: "CZE", DK: "DNK", DO: "DOM",
+  EC: "ECU", EG: "EGY", SV: "SLV", EE: "EST", ET: "ETH", FI: "FIN", FR: "FRA", GE: "GEO",
+  DE: "DEU", GH: "GHA", GR: "GRC", GT: "GTM", HN: "HND", HK: "HKG", HU: "HUN", IS: "ISL",
+  IN: "IND", ID: "IDN", IR: "IRN", IQ: "IRQ", IE: "IRL", IL: "ISR", IT: "ITA", JM: "JAM",
+  JP: "JPN", JO: "JOR", KZ: "KAZ", KE: "KEN", KW: "KWT", KG: "KGZ", LV: "LVA", LB: "LBN",
+  LT: "LTU", LU: "LUX", MY: "MYS", MV: "MDV", MT: "MLT", MX: "MEX", MD: "MDA", MN: "MNG",
+  MA: "MAR", MM: "MMR", NP: "NPL", NL: "NLD", NZ: "NZL", NG: "NGA", MK: "MKD", NO: "NOR",
+  OM: "OMN", PK: "PAK", PA: "PAN", PY: "PRY", PE: "PER", PH: "PHL", PL: "POL", PT: "PRT",
+  QA: "QAT", RO: "ROU", RU: "RUS", SA: "SAU", RS: "SRB", SG: "SGP", SK: "SVK", SI: "SVN",
+  ZA: "ZAF", KR: "KOR", ES: "ESP", LK: "LKA", SE: "SWE", CH: "CHE", TW: "TWN", TZ: "TZA",
+  TH: "THA", TN: "TUN", TR: "TUR", UG: "UGA", UA: "UKR", AE: "ARE", GB: "GBR", US: "USA",
+  UY: "URY", UZ: "UZB", VE: "VEN", VN: "VNM", ZM: "ZMB", ZW: "ZWE",
+};
+
+const REGION_DISPLAY_NAMES =
+  typeof Intl !== "undefined" && typeof Intl.DisplayNames === "function"
+    ? new Intl.DisplayNames(["en"], { type: "region" })
+    : null;
+
+const EXTRA_COUNTRY_NAMES_AND_CITIES: Record<
+  string,
+  { names?: string[]; upperCodes?: string[]; cities?: string[] }
+> = {
+  IND: {
     names: ["india", "indian"],
-    upperCodes: ["IND", "IN"],
     cities: [
-      "bengaluru",
-      "bangalore",
-      "hyderabad",
-      "pune",
-      "mumbai",
-      "chennai",
-      "gurugram",
-      "gurgaon",
-      "noida",
-      "delhi",
-      "new delhi",
-      "kolkata",
-      "ahmedabad",
-      "karnataka",
-      "maharashtra",
-      "telangana",
-      "tamil nadu",
-      "haryana",
+      "bengaluru", "bangalore", "hyderabad", "pune", "mumbai", "chennai",
+      "gurugram", "gurgaon", "noida", "delhi", "new delhi", "kolkata",
+      "ahmedabad", "karnataka", "maharashtra", "telangana", "tamil nadu", "haryana",
     ],
   },
-  {
-    code: "USA",
+  USA: {
     names: ["united states", "united states of america"],
-    upperCodes: ["USA", "US", "U.S.", "U.S.A."],
+    upperCodes: ["U.S.", "U.S.A."],
     cities: [
-      "california",
-      "seattle",
-      "new york",
-      "san francisco",
-      "austin",
-      "boston",
-      "texas",
-      "washington",
-      "redmond",
-      "mountain view",
-      "chicago",
-      "atlanta",
-      "san jose",
-      "menlo park",
-      "palo alto",
+      "california", "seattle", "new york", "san francisco", "austin", "boston",
+      "texas", "washington", "redmond", "mountain view", "chicago", "atlanta",
+      "san jose", "menlo park", "palo alto",
     ],
   },
-  {
-    code: "GBR",
+  GBR: {
     names: ["united kingdom", "great britain", "england", "scotland", "wales"],
-    upperCodes: ["GBR", "UK", "U.K."],
+    upperCodes: ["UK", "U.K."],
     cities: ["london", "manchester", "rugby", "cambridge", "edinburgh", "birmingham"],
   },
-  {
-    code: "DEU",
-    names: ["germany"],
-    upperCodes: ["DEU", "DE"],
+  DEU: {
     cities: ["berlin", "munich", "frankfurt", "hamburg", "rhineland", "stuttgart", "cologne"],
   },
-  {
-    code: "CAN",
-    names: ["canada"],
-    upperCodes: ["CAN", "CA"],
-    cities: ["toronto", "vancouver", "montreal", "ottawa", "waterloo", "calgary"],
-  },
-  {
-    code: "POL",
-    names: ["poland"],
-    upperCodes: ["POL", "PL"],
-    cities: ["warsaw", "krakow", "wroclaw", "gdansk", "poznan"],
-  },
-  {
-    code: "JPN",
-    names: ["japan"],
-    upperCodes: ["JPN", "JP"],
-    cities: ["tokyo", "osaka", "kyoto", "yokohama", "fukuoka"],
-  },
-  {
-    code: "AUS",
-    names: ["australia"],
-    upperCodes: ["AUS", "AU"],
-    cities: ["sydney", "melbourne", "brisbane", "perth", "canberra"],
-  },
-  {
-    code: "IRL",
-    names: ["ireland"],
-    upperCodes: ["IRL", "IE"],
-    cities: ["dublin", "cork", "galway", "limerick"],
-  },
-  {
-    code: "ISR",
-    names: ["israel"],
-    upperCodes: ["ISR", "IL"],
-    cities: ["tel aviv", "jerusalem", "haifa", "herzliya"],
-  },
-  {
-    code: "SGP",
-    names: ["singapore"],
-    upperCodes: ["SGP", "SG"],
-    cities: ["singapore"],
-  },
-  {
-    code: "FRA",
-    names: ["france"],
-    upperCodes: ["FRA", "FR"],
-    cities: ["paris", "lyon", "marseille", "toulouse"],
-  },
-  {
-    code: "NLD",
-    names: ["netherlands", "holland"],
-    upperCodes: ["NLD", "NL"],
-    cities: ["amsterdam", "rotterdam", "eindhoven", "utrecht"],
-  },
-  {
-    code: "ESP",
-    names: ["spain"],
-    upperCodes: ["ESP", "ES"],
-    cities: ["madrid", "barcelona"],
-  },
-  {
-    code: "MEX",
-    names: ["mexico"],
-    upperCodes: ["MEX", "MX"],
-    cities: ["mexico city", "guadalajara", "monterrey"],
-  },
-  {
-    code: "CHE",
-    names: ["switzerland"],
-    upperCodes: ["CHE", "CH"],
-    cities: ["zurich", "geneva", "basel", "lausanne"],
-  },
-  {
-    code: "SWE",
-    names: ["sweden"],
-    upperCodes: ["SWE", "SE"],
-    cities: ["stockholm", "gothenburg"],
-  },
-  {
-    code: "BRA",
-    names: ["brazil"],
-    upperCodes: ["BRA", "BR"],
-    cities: ["sao paulo", "rio de janeiro"],
-  },
-  {
-    code: "KOR",
-    names: ["south korea", "republic of korea"],
-    upperCodes: ["KOR", "KR"],
-    cities: ["seoul", "busan"],
-  },
-  {
-    code: "ARE",
-    names: ["united arab emirates"],
-    upperCodes: ["ARE", "UAE"],
-    cities: ["dubai", "abu dhabi"],
-  },
-  {
-    code: "ITA",
-    names: ["italy"],
-    upperCodes: ["ITA", "IT"],
-    cities: ["milan", "rome"],
-  },
-  {
-    code: "NZL",
-    names: ["new zealand"],
-    upperCodes: ["NZL", "NZ"],
-    cities: ["auckland", "wellington"],
-  },
-];
+  CAN: { cities: ["toronto", "vancouver", "montreal", "ottawa", "waterloo", "calgary"] },
+  POL: { cities: ["warsaw", "krakow", "wroclaw", "gdansk", "poznan"] },
+  JPN: { cities: ["tokyo", "osaka", "kyoto", "yokohama", "fukuoka"] },
+  AUS: { cities: ["sydney", "melbourne", "brisbane", "perth", "canberra"] },
+  IRL: { cities: ["dublin", "cork", "galway", "limerick"] },
+  ISR: { cities: ["tel aviv", "jerusalem", "haifa", "herzliya"] },
+  SGP: { cities: ["singapore"] },
+  FRA: { cities: ["paris", "lyon", "marseille", "toulouse"] },
+  NLD: { names: ["holland", "netherlands"], cities: ["amsterdam", "rotterdam", "eindhoven", "utrecht"] },
+  ESP: { cities: ["madrid", "barcelona"] },
+  MEX: { cities: ["mexico city", "guadalajara", "monterrey"] },
+  CHE: { cities: ["zurich", "geneva", "basel", "lausanne"] },
+  SWE: { cities: ["stockholm", "gothenburg"] },
+  BRA: { cities: ["sao paulo", "rio de janeiro"] },
+  KOR: { names: ["south korea", "republic of korea"], cities: ["seoul", "busan"] },
+  ARE: { names: ["united arab emirates"], upperCodes: ["UAE"], cities: ["dubai", "abu dhabi"] },
+  ITA: { cities: ["milan", "rome"] },
+  NZL: { cities: ["auckland", "wellington"] },
+  PRT: { cities: ["lisbon", "porto"] },
+  PAK: { cities: ["karachi", "lahore", "islamabad"] },
+  CZE: { names: ["czechia", "czech republic"], cities: ["prague"] },
+  VNM: { names: ["vietnam", "viet nam"], cities: ["ho chi minh city", "hanoi"] },
+};
+
+const COUNTRY_DATASET: CountryDatasetEntry[] = Object.entries(ISO_ALPHA2_TO_ALPHA3).map(
+  ([alpha2, alpha3]) => {
+    const displayName = REGION_DISPLAY_NAMES?.of(alpha2)?.toLowerCase();
+    const extra = EXTRA_COUNTRY_NAMES_AND_CITIES[alpha3] ?? {};
+    const names = [
+      ...new Set([
+        ...(displayName && displayName !== alpha2.toLowerCase() ? [displayName] : []),
+        ...(extra.names ?? []),
+      ]),
+    ];
+    const upperCodes = [...new Set([alpha3, alpha2, ...(extra.upperCodes ?? [])])];
+    return {
+      code: alpha3,
+      names,
+      upperCodes,
+      cities: extra.cities ?? [],
+    };
+  }
+);
 
 function escapeRx(token: string): string {
   return token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -199,47 +125,75 @@ function normalizeLocationAliases(text: string): string {
 
 export function detectCountryCodesInText(
   rawText: string,
-  allowShortUpperCodes: boolean
+  allowShortUpperCodes: boolean,
+  includeCities = true
 ): string[] {
   const text = rawText.trim();
   if (!text) return [];
   const normLower = normalizeLocationAliases(text).toLowerCase();
-  const codes: string[] = [];
+
+  // Handle US state ", CA" before ISO code "CA" (Canada)
+  const usStateCaMask =
+    /\b(?:san\s+francisco|los\s+angeles|san\s+jose|mountain\s+view|palo\s+alto|menlo\s+park|sunnyvale|santa\s+clara|cupertino|san\s+diego|irvine|sacramento|california),\s*CA\b|\bCA,\s*(?:US|USA|United\s+States)\b/i.test(
+      text
+    );
+  const sanitizedForCodes = usStateCaMask
+    ? text.replace(/,\s*CA\b/g, ", California").replace(/\bCA,/g, "California,")
+    : text;
+
+  const explicitCodes: string[] = [];
+  const cityCodes: string[] = [];
 
   for (const entry of COUNTRY_DATASET) {
-    const matchedNameOrCity = [...entry.names, ...entry.cities].some((tok) =>
+    const matchedName = entry.names.some((tok) =>
       new RegExp(`\\b${escapeRx(tok)}\\b`, "i").test(normLower)
     );
-    if (matchedNameOrCity) {
-      codes.push(entry.code);
-      continue;
-    }
-
-    // Match 2/3-letter codes case-sensitively in uppercase (never lowercase prose words like "us", "can", "in")
     const codeCandidates = allowShortUpperCodes
       ? entry.upperCodes
       : entry.upperCodes.filter((c) => c.length >= 3 || c.includes("."));
     const matchedCode = codeCandidates.some((code) => {
       if (code.includes(".")) {
-        return new RegExp(`(?:^|[^A-Za-z])${escapeRx(code)}(?=$|[^A-Za-z])`, "i").test(text);
+        return new RegExp(`(?:^|[^A-Za-z])${escapeRx(code)}(?=$|[^A-Za-z])`, "i").test(
+          sanitizedForCodes
+        );
       }
-      return new RegExp(`\\b${escapeRx(code)}\\b`).test(text);
+      return new RegExp(`\\b${escapeRx(code)}\\b`).test(sanitizedForCodes);
     });
-    if (matchedCode) {
-      codes.push(entry.code);
+
+    if (matchedName || matchedCode) {
+      explicitCodes.push(entry.code);
+    } else if (
+      includeCities &&
+      entry.cities.some((tok) =>
+        new RegExp(`\\b${escapeRx(tok)}\\b`, "i").test(normLower)
+      )
+    ) {
+      cityCodes.push(entry.code);
     }
   }
-  return [...new Set(codes)];
+
+  // When explicit countries are stated (e.g. "Hyderabad, Pakistan"), explicit country takes precedence over ambiguous city tokens
+  if (explicitCodes.length > 0) {
+    return [...new Set(explicitCodes)];
+  }
+  return [...new Set(cityCodes)];
 }
 
 export function mapPreferencesToCountryCodes(ctx?: SourceSearchContext): string[] {
   if (!ctx) return [];
-  const structured = [...(ctx.preferredCountries ?? []), ...(ctx.preferredLocations ?? [])].join(" ");
-  const instr = ctx.monitoringInstructions ?? "";
+  const explicitCountries = (ctx.preferredCountries ?? []).join(" ");
+  const preferredLocCountries = (ctx.preferredLocations ?? []).join(" ");
+  // Strip negated clauses from monitoringInstructions (e.g. "exclude US and UK")
+  const positiveInstr = (ctx.monitoringInstructions ?? "").replace(
+    /\b(?:exclude|excluding|not|no|avoid|except|outside)\s+[^.;\n]+/gi,
+    " "
+  );
   return [
     ...new Set([
-      ...detectCountryCodesInText(structured, true),
-      ...detectCountryCodesInText(instr, false),
+      ...detectCountryCodesInText(explicitCountries, true, true),
+      // In preferredLocations, match explicit country names/codes only (not city-only "Pune" -> whole India)
+      ...detectCountryCodesInText(preferredLocCountries, true, false),
+      ...detectCountryCodesInText(positiveInstr, false, false),
     ]),
   ];
 }
@@ -265,6 +219,19 @@ export function evaluateLocationMatch(
     };
   }
 
+  const rawLoc = (locationText ?? "").trim();
+  const normalizedLoc = normalizeLocationAliases(rawLoc).toLowerCase();
+  const isRemote = /\bremote\b/i.test(normalizedLoc);
+
+  if (ctx.allowRemote === false && isRemote) {
+    return {
+      decision: "mismatch",
+      reason: "Remote-only listing excluded because remote opportunities are disabled.",
+      detectedCountries: detectCountryCodesInText(rawLoc, true),
+      isRemote: true,
+    };
+  }
+
   const preferredLocs = [
     ...(ctx.preferredLocations ?? []),
     ...(ctx.preferredCountries ?? []),
@@ -275,29 +242,26 @@ export function evaluateLocationMatch(
   if (preferredLocs.length === 0) {
     return {
       decision: "match",
-      reason: "No location restrictions configured.",
+      reason: "No location preferences configured.",
       detectedCountries: [],
-      isRemote: false,
+      isRemote,
     };
   }
 
-  const rawLoc = (locationText ?? "").trim();
-  const normalizedLoc = normalizeLocationAliases(rawLoc).toLowerCase();
   const preferredCodes = mapPreferencesToCountryCodes(ctx);
 
-  const locCountries = detectCountryCodesInText(rawLoc, true);
+  // Split multi-location strings (e.g. "Tokyo, Japan; Bengaluru, India") so explicit countries in each segment are preserved
+  const locSegments = rawLoc
+    .split(/[;|]+|\s+\/\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const locCountries =
+    locSegments.length > 1
+      ? [...new Set(locSegments.flatMap((seg) => detectCountryCodesInText(seg, true)))]
+      : detectCountryCodesInText(rawLoc, true);
   const extraCountries = detectCountryCodesInText(extraContextText ?? "", false);
-  const isRemote = /\bremote\b/i.test(normalizedLoc);
 
   if (isRemote) {
-    if (ctx.allowRemote === false) {
-      return {
-        decision: "mismatch",
-        reason: "Remote-only listing excluded because remote opportunities are disabled.",
-        detectedCountries: locCountries,
-        isRemote: true,
-      };
-    }
     const userAllowsRemote =
       preferredLocs.some((p) => p.includes("remote")) || ctx.allowRemote === true;
     if (!userAllowsRemote) {
@@ -360,6 +324,16 @@ export function evaluateLocationMatch(
       }
     }
 
+    // City-only preference (no preferredCountries): if locationText has a recognizable country/city that didn't match, it's a mismatch
+    if (preferredCodes.length === 0 && locCountries.length > 0) {
+      return {
+        decision: "mismatch",
+        reason: `Location "${rawLoc}" does not match city-specific preferences (${preferredLocs.join(", ")}).`,
+        detectedCountries: locCountries,
+        isRemote: false,
+      };
+    }
+
     return {
       decision: "unknown",
       reason: `Location "${rawLoc}" could not be confirmed against preferred countries/cities.`,
@@ -415,6 +389,7 @@ export function evaluateInternshipEmploymentType(
 
   const titleHasIntern = isStrictInternshipTitleOrTag(titleLower);
   const titleHasApprentice = /\b(apprentice|apprenticeship)\b/i.test(titleLower);
+  const metaHasApprentice = /\b(apprentice|apprenticeship)\b/i.test(metaText);
   const metaHasIntern = isStrictInternshipTitleOrTag(metaText);
 
   const explicitSeniorOrFullTimeTitle =
@@ -439,7 +414,7 @@ export function evaluateInternshipEmploymentType(
     };
   }
 
-  if (titleHasApprentice && ctx?.allowApprenticeships === false) {
+  if ((titleHasApprentice || metaHasApprentice) && ctx?.allowApprenticeships === false) {
     return {
       status: "non_internship",
       reason: "Apprenticeship excluded by user preference.",
@@ -471,6 +446,7 @@ const ROLE_FAMILIES: RoleFamilySpec[] = [
     isTech: true,
     patterns: [
       /\bsoftware\s+engineer(?:ing)?\b/i,
+      /\bsoftware\s+development\s+engineer\b/i,
       /\bswe\b/i,
       /\bsde\b/i,
       /\bbackend\b/i,
@@ -504,7 +480,7 @@ const ROLE_FAMILIES: RoleFamilySpec[] = [
     isTech: true,
     patterns: [
       /\bdata\s+scien(?:ce|tist)\b/i,
-      /\bdata\s+analy(?:st|tics)\b/i,
+      /\bdata\s+analy(?:sis|st|tics)\b/i,
       /\bdata\s+engineer(?:ing)?\b/i,
       /\bbusiness\s+intelligence\b/i,
     ],
@@ -513,7 +489,7 @@ const ROLE_FAMILIES: RoleFamilySpec[] = [
     id: "cloud_devops",
     isTech: true,
     patterns: [
-      /\bcloud\s+(?:computing|engineer(?:ing)?)\b/i,
+      /\bcloud\s+(?:computing|engineer(?:ing)?|intern)\b/i,
       /\bdevops\b/i,
       /\bsite\s+reliability\b/i,
       /\bsre\b/i,
@@ -676,11 +652,17 @@ export function matchesRolePreferences(
   const titleFamilies = detectRoleFamilies(titleStr);
   const titleAndSubFamilies = detectRoleFamilies(`${titleStr} ${extraText ?? ""}`);
 
-  // If title explicitly belongs to a non-tech family (legal, finance, ops/hr/sales) and user did NOT request it, reject!
+  // Preserve cross-functional technical roles in finance/ops teams when actual title function is technical
+  const titleHasCoreTechRole =
+    /\b(software|engineer(?:ing)?|developer|programmer|scientist|architect|devops|sre|data\s+analy(?:st|sis|tics)|cloud\s+intern|ai|ml|cybersecurity)\b/i.test(
+      titleStr
+    );
+
+  // If title explicitly belongs to a non-tech family (legal, finance, ops/hr/sales) without a core technical function and user did NOT request it, reject!
   const nonTechTitleFamilies = titleFamilies.filter(
     (f) => f === "legal" || f === "finance" || f === "ops_hr_sales"
   );
-  if (nonTechTitleFamilies.length > 0) {
+  if (nonTechTitleFamilies.length > 0 && !titleHasCoreTechRole) {
     const userRequestedIt = nonTechTitleFamilies.some((f) => requestedFamilies.includes(f));
     if (!userRequestedIt) {
       return false;
@@ -691,16 +673,7 @@ export function matchesRolePreferences(
   if ((ctx?.preferredRoles ?? []).length > 0) {
     if (requestedFamilies.length > 0) {
       const targetFamilies = titleFamilies.length > 0 ? titleFamilies : titleAndSubFamilies;
-      const hasFamilyMatch = targetFamilies.some((f) => requestedFamilies.includes(f));
-      if (hasFamilyMatch) return true;
-      // If user wants tech roles, allow other tech families only when title itself is clearly tech
-      const userWantsTech = requestedFamilies.some(
-        (f) => ROLE_FAMILIES.find((rf) => rf.id === f)?.isTech
-      );
-      if (userWantsTech) {
-        return titleFamilies.some((f) => ROLE_FAMILIES.find((rf) => rf.id === f)?.isTech);
-      }
-      return false;
+      return targetFamilies.some((f) => requestedFamilies.includes(f));
     }
 
     // Custom role phrases not in predefined families: require word-boundary phrase match
@@ -754,7 +727,12 @@ export function filterExtractedCandidateByPreferences(
     };
   }
 
-  let needsReview = locEval.decision === "unknown";
+  const reviewReasons: string[] = [];
+  let needsReview = false;
+  if (locEval.decision === "unknown") {
+    needsReview = true;
+    reviewReasons.push(locEval.reason);
+  }
 
   if (domain === "internship") {
     const empEval = evaluateInternshipEmploymentType(candidate, ctx);
@@ -766,6 +744,7 @@ export function filterExtractedCandidateByPreferences(
     }
     if (empEval.status === "unknown") {
       needsReview = true;
+      reviewReasons.push(empEval.reason);
     }
 
     if (!matchesRolePreferences(candidate.title, candidate.subcategory ?? "", ctx)) {
@@ -779,6 +758,6 @@ export function filterExtractedCandidateByPreferences(
   return {
     accepted: true,
     needsReview,
-    reason: needsReview ? locEval.reason : null,
+    reason: reviewReasons.length > 0 ? reviewReasons.join(" ") : null,
   };
 }

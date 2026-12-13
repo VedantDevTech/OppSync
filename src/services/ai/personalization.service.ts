@@ -427,7 +427,11 @@ export function evaluateEligibilityAgainstProfile(
         ),
         allowRemote: true,
       });
-      if (locEval.decision === "mismatch") {
+      const isLegalOrRemoteRestriction =
+        /\b(citizen|citizenship|resident|residency|authorized\s+to\s+work|work\s+authorization|visa|remote)\b/i.test(
+          elig.locationRestrictions
+        );
+      if (locEval.decision === "mismatch" && isLegalOrRemoteRestriction) {
         hasHardMismatch = true;
         reasons.push({
           criterion: "Location Eligibility",
@@ -435,6 +439,16 @@ export function evaluateEligibilityAgainstProfile(
           userValue: userLoc,
           outcome: "mismatch",
           explanation: locEval.reason,
+        });
+      } else if (locEval.decision === "mismatch") {
+        // Foreign onsite workplace alone does not prove legal ineligibility or inability to relocate
+        hasUnclearOrMissing = true;
+        reasons.push({
+          criterion: "Location Eligibility",
+          requirement: elig.locationRestrictions,
+          userValue: userLoc,
+          outcome: "needs_confirmation",
+          explanation: `Worksite is ${elig.locationRestrictions}; confirm relocation or work-authorization eligibility.`,
         });
       } else if (locEval.decision === "match") {
         reasons.push({
