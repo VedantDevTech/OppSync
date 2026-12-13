@@ -55,8 +55,47 @@ export function evaluateEligibilityAgainstProfile(
     }
   }
 
-  // 2. Degree / Education
-  const degreeReqs = [...elig.degrees, ...elig.education];
+  // 2. Degree / Education (mandatory PhD/Postgraduate-only enforcement)
+  const inferredReqText = [
+    ...elig.degrees,
+    ...elig.education,
+    ...elig.additionalRequirements,
+    candidate.detailedBrief.eligibilitySummary ?? "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const titleLower = (candidate.title ?? "").toLowerCase();
+  const titleRequiresPhdOnly =
+    /\b(phd|ph\.d\.|doctorate|doctoral)\b/i.test(titleLower) &&
+    !/\b(b\.?tech|b\.?e\.?|bachelor|bs\/ms|b\.?sc|undergraduate|bca)\b/i.test(titleLower);
+  const titleRequiresMastersOnly =
+    !titleRequiresPhdOnly &&
+    /\b(m\.?tech|m\.?s\.?|master'?s|postgraduate|mba)\b/i.test(titleLower) &&
+    !/\b(b\.?tech|b\.?e\.?|bachelor|bs\/ms|b\.?sc|undergraduate|bca)\b/i.test(titleLower);
+
+  const titleAndReq = `${titleLower} ${inferredReqText}`.toLowerCase();
+  const requiresPhdOnly =
+    titleRequiresPhdOnly ||
+    ((/\b(phd|ph\.d\.|doctorate|doctoral)\b/i.test(titleAndReq) ||
+      elig.degrees.some((d) => /\b(phd|ph\.d\.|doctorate|doctoral)\b/i.test(d))) &&
+      !/\b(b\.?tech|b\.?e\.?|bachelor|bs\/ms|b\.?sc|undergraduate|bca)\b/i.test(titleAndReq));
+  const requiresMastersOnly =
+    !requiresPhdOnly &&
+    (titleRequiresMastersOnly ||
+      (/\b(m\.?tech|m\.?s\.?|master'?s|postgraduate|mba)\b/i.test(titleAndReq) &&
+        !/\b(b\.?tech|b\.?e\.?|bachelor|bs\/ms|b\.?sc|undergraduate|bca|any degree)\b/i.test(
+          titleAndReq
+        )));
+
+  const degreeReqs =
+    elig.degrees.length > 0 || elig.education.length > 0
+      ? [...elig.degrees, ...elig.education]
+      : requiresPhdOnly
+      ? ["PhD / Doctorate"]
+      : requiresMastersOnly
+      ? ["Master's / Postgraduate"]
+      : [];
+
   if (degreeReqs.length > 0) {
     const reqText = degreeReqs.join(" / ");
     const userDeg = [
@@ -68,21 +107,38 @@ export function evaluateEligibilityAgainstProfile(
       .join(" ");
     if (userDeg.trim()) {
       const normUser = userDeg.toLowerCase();
-      const hit = degreeReqs.some(
-        (d) =>
-          normUser.includes(d.toLowerCase()) ||
-          d.toLowerCase().includes(career?.degree?.toLowerCase() ?? "__none__")
+      const userIsUndergrad = /\b(undergraduate|b\.?tech|b\.?e\.?|bachelor|b\.?sc|bca|bs)\b/i.test(
+        normUser
       );
-      if (!hit) hasUnclearOrMissing = true;
-      reasons.push({
-        criterion: "Degree & Education",
-        requirement: reqText,
-        userValue: userDeg,
-        outcome: hit ? "matches" : "needs_confirmation",
-        explanation: hit
-          ? `Profile education (${userDeg}) aligns with ${reqText}.`
-          : `Review degree alignment: requires ${reqText}; profile lists ${userDeg}.`,
-      });
+      const userIsPhd = /\b(phd|ph\.d\.|doctorate|doctoral)\b/i.test(normUser);
+      const userIsMasters = /\b(master|m\.?tech|m\.?s\.?|mca|mba|postgraduate)\b/i.test(normUser);
+
+      if ((requiresPhdOnly && !userIsPhd) || (requiresMastersOnly && userIsUndergrad && !userIsMasters)) {
+        hasHardMismatch = true;
+        reasons.push({
+          criterion: "Degree & Education",
+          requirement: reqText,
+          userValue: userDeg,
+          outcome: "mismatch",
+          explanation: `Mandatory degree mismatch: opportunity requires ${reqText}, whereas your profile lists ${userDeg}.`,
+        });
+      } else {
+        const hit = degreeReqs.some(
+          (d) =>
+            normUser.includes(d.toLowerCase()) ||
+            d.toLowerCase().includes(career?.degree?.toLowerCase() ?? "__none__")
+        );
+        if (!hit) hasUnclearOrMissing = true;
+        reasons.push({
+          criterion: "Degree & Education",
+          requirement: reqText,
+          userValue: userDeg,
+          outcome: hit ? "matches" : "needs_confirmation",
+          explanation: hit
+            ? `Profile education (${userDeg}) aligns with ${reqText}.`
+            : `Review degree alignment: requires ${reqText}; profile lists ${userDeg}.`,
+        });
+      }
     } else {
       hasUnclearOrMissing = true;
       reasons.push({

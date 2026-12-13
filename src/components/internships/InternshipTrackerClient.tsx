@@ -525,8 +525,16 @@ export function InternshipTrackerClient({
   const filteredResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return bundle.results.filter((item) => {
-      if (gateFilter !== "all" && item.publication_gate !== gateFilter) return false;
-      if (eligibilityFilter !== "all" && item.eligibility_status !== eligibilityFilter) return false;
+      if (gateFilter === "all") {
+        if (item.publication_gate === "closed") return false;
+      } else if (item.publication_gate !== gateFilter) {
+        return false;
+      }
+      if (eligibilityFilter === "all") {
+        if (gateFilter === "all" && item.eligibility_status === "not_eligible") return false;
+      } else if (item.eligibility_status !== eligibilityFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         item.title.toLowerCase().includes(q) ||
@@ -551,9 +559,9 @@ export function InternshipTrackerClient({
         (r) =>
           r.publication_gate === "review_queue" ||
           r.publication_gate === "suspicious" ||
-          r.publication_gate === "closed"
+          (gateFilter === "closed" && r.publication_gate === "closed")
       ),
-    [filteredResults]
+    [filteredResults, gateFilter]
   );
 
   const watchlistNameSet = useMemo(
@@ -738,7 +746,7 @@ export function InternshipTrackerClient({
                     <option value="verified_open">Verified Open</option>
                     <option value="upcoming">Upcoming</option>
                     <option value="review_queue">Review Queue</option>
-                    <option value="closed">Closed</option>
+                    <option value="closed">Archived / Closed</option>
                   </select>
                   <select
                     aria-label="Filter eligibility"

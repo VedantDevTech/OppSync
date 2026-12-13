@@ -102,6 +102,7 @@ const SOCIAL_ONLY_HOSTS = new Set([
   "youtube.com",
   "youtu.be",
   "linkedin.com",
+  "lnkd.in",
   "instagram.com",
   "t.me",
   "x.com",
@@ -417,16 +418,40 @@ export async function persistCrossVerifiedSocialCandidate(params: {
         moduleName: "social",
       });
       if (ext.ok && ext.data && (hostType === "official" || hostType === "partner")) {
-        verification.status = "officially_verified";
-        verification.evidence.push({
-          field: "officialCrossVerification",
-          value: ext.data.finalUrl,
-          sourceUrl: ext.data.finalUrl,
-          sourceType: hostType === "official" ? "official" : "partner",
-          evidenceExcerpt: `Cross-verified official page reachable via ${ext.providerUsed}.`,
-          retrievedAt: nowIso,
-          verificationStatus: "verified",
-        });
+        const lowerContent = `${ext.data.title ?? ""} ${ext.data.contentText}`.toLowerCase();
+        const isClosedOrSoft404 =
+          /\b(page not found|404 not found|we couldn'?t find|no longer available|position has been filled|job is closed|applications are closed|registration closed|no longer accepting|expired)\b/i.test(
+            lowerContent
+          );
+        const titleTokens = (params.candidate.title ?? "")
+          .toLowerCase()
+          .replace(/[^a-z0-9\s]/g, " ")
+          .split(/\s+/)
+          .filter((t) => t.length >= 4);
+        const hasTitleMatch =
+          titleTokens.length > 0 &&
+          titleTokens.filter((t) => lowerContent.includes(t)).length >= Math.min(2, titleTokens.length);
+        const hasApplySignals =
+          /\b(apply|register|submit|qualifications|responsibilities|eligibility|hackathon|schedule|agenda)\b/i.test(
+            lowerContent
+          );
+
+        if (isClosedOrSoft404) {
+          verification.registrationStatus = "closed";
+          verification.status = "partially_verified";
+        } else if (hasTitleMatch && hasApplySignals && !/\/(signin|login)\b|accounts\.google\.com/i.test(ext.data.finalUrl)) {
+          verification.status = "officially_verified";
+          verification.registrationStatus = "open";
+          verification.evidence.push({
+            field: "officialCrossVerification",
+            value: ext.data.finalUrl,
+            sourceUrl: ext.data.finalUrl,
+            sourceType: hostType === "official" ? "official" : "partner",
+            evidenceExcerpt: `Cross-verified active listing on official page via ${ext.providerUsed}.`,
+            retrievedAt: nowIso,
+            verificationStatus: "verified",
+          });
+        }
       }
     } catch {
       // Keep verification status honest if official link unreachable

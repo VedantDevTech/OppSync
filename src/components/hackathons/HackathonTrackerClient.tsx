@@ -467,7 +467,11 @@ export function HackathonTrackerClient({
   const filteredResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return bundle.results.filter((r) => {
-      if (gateFilter !== "all" && r.publication_gate !== gateFilter) return false;
+      if (gateFilter === "all") {
+        if (r.publication_gate === "closed" || r.eligibility_status === "not_eligible") return false;
+      } else if (r.publication_gate !== gateFilter) {
+        return false;
+      }
       if (modeFilter !== "all" && r.work_mode !== modeFilter) return false;
       if (!q) return true;
       return (

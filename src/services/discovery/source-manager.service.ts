@@ -27,6 +27,7 @@ import {
 } from "@/services/discovery/relevance-filter";
 import type { CareerProfile, UserProfile } from "@/types/database";
 import type { ExtractedOpportunityCandidate } from "@/types/ai";
+import type { EligibilityStatus } from "@/types/opportunities";
 import type { EventPreferencesRecord } from "@/types/events";
 import type { HackathonPreferencesRecord } from "@/types/hackathons";
 import type {
@@ -117,7 +118,15 @@ export function computeExplainableInternshipRelevance(params: {
   };
   searchPrefs: InternshipSearchPreferencesRecord | null;
   followedCompanies: string[];
+  eligibilityStatus?: EligibilityStatus;
 }): { score: number | null; explanation: string } {
+  if (params.eligibilityStatus === "not_eligible") {
+    return {
+      score: 0,
+      explanation:
+        "0/100 match (Ineligible: mandatory degree, graduation year, or location requirement conflict).",
+    };
+  }
   const parts: string[] = [];
   let earned = 0;
   let possible = 0;
@@ -231,6 +240,13 @@ export function computeExplainableHackathonRelevance(params: {
   prefs: HackathonPreferencesRecord | null;
   flagshipNames: string[];
 }): { score: number | null; explanation: string } {
+  if (params.eligibilityStatus === "not_eligible") {
+    return {
+      score: 0,
+      explanation:
+        "0/100 match (Ineligible: mandatory eligibility conflict overrides weighted fit).",
+    };
+  }
   const parts: string[] = [];
   let earned = 0;
   let possible = 0;
@@ -355,7 +371,15 @@ export function computeExplainableEventRelevance(params: {
   };
   prefs: EventPreferencesRecord | null;
   followedOrganizers: string[];
+  eligibilityStatus?: EligibilityStatus;
 }): { score: number | null; explanation: string } {
+  if (params.eligibilityStatus === "not_eligible") {
+    return {
+      score: 0,
+      explanation:
+        "0/100 match (Ineligible: mandatory eligibility conflict overrides weighted fit).",
+    };
+  }
   const parts: string[] = [];
   let earned = 0;
   let possible = 0;

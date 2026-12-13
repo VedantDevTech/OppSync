@@ -55,7 +55,6 @@ export function buildProfileSearchQueries(params: {
           (v): v is string => Boolean(v)
         );
 
-  const gradYear = params.career?.graduation_year;
   const degree = params.career?.degree ?? "undergraduate";
   const topSkills = (params.career?.existing_skills ?? [])
     .slice(0, 3)
@@ -68,9 +67,8 @@ export function buildProfileSearchQueries(params: {
     const q = [
       role,
       "internship",
-      gradYear ? `batch ${gradYear}` : degree,
       locPhrase,
-      "official career application",
+      "official career",
     ]
       .filter(Boolean)
       .join(" ");
@@ -79,7 +77,7 @@ export function buildProfileSearchQueries(params: {
 
   if (topSkills.length > 0) {
     queries.push(
-      `${topSkills.join(" ")} internship ${locPhrase || "remote"} official careers`.trim()
+      `${topSkills.join(" ")} internship ${locPhrase || "remote"} ${degree} official careers`.trim()
     );
   }
 
@@ -223,6 +221,16 @@ export async function runAutonomousInternshipDiscovery(
   groundingUrls: string[];
   discoveryMode: "search_grounded" | "official_sources_fallback";
   limitationNote: string | null;
+  diagnostics?: {
+    mode: "my_sources" | "autonomous" | "all";
+    sourcesScanned: number;
+    rawListingsRetrieved: number;
+    skippedDuplicates: number;
+    filteredOutByPreferences: number;
+    rejectedDetails: Array<{ title: string; reason: string }>;
+    searchProviderUsed: string | null;
+    searchUrlsFound: number;
+  };
 }> {
   const [profileRes, careerRes, searchPrefsRes, followedRes, agentRes] =
     await Promise.all([
@@ -331,6 +339,7 @@ export async function runAutonomousInternshipDiscovery(
       skillMatch,
       searchPrefs,
       followedCompanies,
+      eligibilityStatus: eligibility.status,
     });
 
     const deadlineItem = cand.importantDates.find(
@@ -439,5 +448,6 @@ export async function runAutonomousInternshipDiscovery(
     groundingUrls: twoStage.groundingUrls,
     discoveryMode: twoStage.discoveryMode,
     limitationNote: twoStage.limitationNote,
+    diagnostics: twoStage.diagnostics,
   };
 }

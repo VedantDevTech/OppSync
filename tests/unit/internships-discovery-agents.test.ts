@@ -109,7 +109,8 @@ describe("Phase 6 Discovery Validation & Security Guards", () => {
 
     expect(queries.length).toBeGreaterThanOrEqual(3);
     expect(queries[0]).toContain("Backend Development");
-    expect(queries[0]).toContain("2027");
+    expect(queries[0]).toContain("India");
+    expect(queries[0]).not.toContain("batch 2027");
     expect(queries.some((q) => q.includes("TypeScript"))).toBe(true);
     expect(queries.some((q) => q.includes("Atlassian"))).toBe(true);
   });

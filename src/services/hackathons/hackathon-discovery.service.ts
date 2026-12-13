@@ -259,15 +259,20 @@ export async function runAutonomousHackathonDiscovery(
     agentId?: string | null;
     customFocus?: string;
     focusCategory?: "all" | "corporate" | "university" | "nearby" | "online";
+    mode?: "my_sources" | "autonomous" | "all";
   } = {}
 ): Promise<{
   queriesExecuted: string[];
   candidatesEvaluated: number;
   verifiedOpenAdded: number;
   reviewQueueAdded: number;
+  savedNewCount: number;
+  verifiedCount: number;
+  reviewQueueCount: number;
   groundingUrls: string[];
   discoveryMode: "search_grounded" | "official_sources_fallback";
   limitationNote: string | null;
+  diagnostics?: unknown;
 }> {
   const [profileRes, careerRes, prefsRes, flagshipRes, agentRes] =
     await Promise.all([
@@ -346,6 +351,7 @@ export async function runAutonomousHackathonDiscovery(
     availableCategories: ["Hackathon", "Competition"],
     maxResults: maxItems,
     searchContext,
+    mode: opts.mode ?? "all",
   });
 
   let verifiedOpenAdded = 0;
@@ -485,9 +491,13 @@ export async function runAutonomousHackathonDiscovery(
     candidatesEvaluated: twoStage.candidates.length,
     verifiedOpenAdded,
     reviewQueueAdded,
+    savedNewCount: verifiedOpenAdded + reviewQueueAdded,
+    verifiedCount: verifiedOpenAdded,
+    reviewQueueCount: reviewQueueAdded,
     groundingUrls: twoStage.groundingUrls,
     discoveryMode: twoStage.discoveryMode,
     limitationNote: twoStage.limitationNote,
+    diagnostics: twoStage.diagnostics,
   };
 }
 

@@ -39,6 +39,16 @@ export interface TwoStageDiscoveryOutput {
   groundingUrls: string[];
   limitationNote: string | null;
   candidates: ExtractedOpportunityCandidate[];
+  diagnostics?: {
+    mode: "my_sources" | "autonomous" | "all";
+    sourcesScanned: number;
+    rawListingsRetrieved: number;
+    skippedDuplicates: number;
+    filteredOutByPreferences: number;
+    rejectedDetails: Array<{ title: string; reason: string }>;
+    searchProviderUsed: string | null;
+    searchUrlsFound: number;
+  };
 }
 
 /**
@@ -122,6 +132,10 @@ List ONLY genuine opportunity titles and exact official website/application URLs
   const fallbackTexts: string[] = [];
   let sourcesChecked = 0;
   let sourcesFailed = 0;
+  let rawListingsRetrieved = 0;
+  let skippedDuplicates = 0;
+  let filteredOutByPreferences = 0;
+  const rejectedDetails: Array<{ title: string; reason: string }> = [];
 
   if (runMySources) {
     const { data: userSources } = await params.supabase
@@ -167,7 +181,11 @@ List ONLY genuine opportunity titles and exact official website/application URLs
           sourcesFailed += 1;
         }
         for (const item of probe.listings.slice(0, 12)) {
-          if (knownUrls.has(item.url)) continue;
+          rawListingsRetrieved += 1;
+          if (knownUrls.has(item.url)) {
+            skippedDuplicates += 1;
+            continue;
+          }
           knownUrls.add(item.url);
           const rawMeta = (item.rawMetadata ?? {}) as Record<string, unknown>;
           const reqId = typeof rawMeta.requisitionId === "string" ? rawMeta.requisitionId : item.externalId;
@@ -276,6 +294,32 @@ List ONLY genuine opportunity titles and exact official website/application URLs
       maxResults: Math.min(6, Math.max(4, params.maxResults)),
       freshnessDays: 45,
     });
+    const firstUnseen = routedSearch.sourceUrls.filter((u) => !knownUrls.has(u));
+    if (firstUnseen.length < 3 && params.queries[1]) {
+      const secondSearch = await executeRoutedSearch({
+        supabase: params.supabase,
+        userId: params.userId,
+        query: params.queries[1],
+        intent: params.domain === "internship" ? "general" : params.domain === "hackathon" ? "targeted" : "semantic",
+        module: searchModuleMap,
+        maxResults: Math.min(6, Math.max(4, params.maxResults)),
+        freshnessDays: 45,
+      });
+      if (secondSearch.items.length > 0) {
+        const seenU = new Set(routedSearch.sourceUrls);
+        for (const item of secondSearch.items) {
+          if (!seenU.has(item.url)) {
+            seenU.add(item.url);
+            routedSearch.items.push(item);
+            routedSearch.sourceUrls.push(item.url);
+          }
+        }
+        if (routedSearch.providerUsed === "cache" && secondSearch.providerUsed !== "cache") {
+          routedSearch.providerUsed = secondSearch.providerUsed;
+        }
+      }
+      routedSearch.errors.push(...secondSearch.errors);
+    }
   } else {
     discoveryMode = "official_sources_fallback";
     if (sourcesChecked === 0) {
@@ -377,7 +421,19 @@ List ONLY genuine opportunity titles and exact official website/application URLs
         true
       );
     }
-    const directUrls = directCandidates.map((c) => c.applicationUrl ?? c.officialWebsite ?? "").filter(Boolean);
+    const directUrls = directCandidates
+      .map((c) => c.sourceUrls[0] ?? c.officialWebsite ?? c.applicationUrl ?? "")
+      .filter(Boolean);
+    const diagNote =
+      directCandidates.length === 0 && !limitationNote
+        ? skippedDuplicates > 0
+          ? `All ${skippedDuplicates} retrieved listing(s) were already in your workspace (duplicates skipped).`
+          : filteredOutByPreferences > 0
+          ? `${filteredOutByPreferences} listing(s) were filtered out by location, role, or deadline rules.`
+          : runAutonomous
+          ? `Search returned ${routedSearch.sourceUrls.length} URL(s) via ${routedSearch.providerUsed}, but none yielded active matching listings.`
+          : `Checked ${sourcesChecked} source(s); 0 new matching listings found.`
+        : limitationNote;
     await params.supabase.from("discovery_runs").insert({
       user_id: params.userId,
       domain_type: params.domain,
@@ -387,15 +443,25 @@ List ONLY genuine opportunity titles and exact official website/application URLs
       cache_hits: cacheHits,
       duration_ms: Date.now() - startedAt,
       status: directCandidates.length > 0 ? "completed" : "partial",
-      notes: limitationNote,
+      notes: diagNote,
     });
     return {
       discoveryMode,
       groundingModelUsed,
       analysisModelUsed: null,
       groundingUrls: [...new Set([...directUrls, ...candidateUrls])],
-      limitationNote,
+      limitationNote: diagNote,
       candidates: directCandidates.slice(0, params.maxResults),
+      diagnostics: {
+        mode: params.mode ?? "all",
+        sourcesScanned: sourcesChecked,
+        rawListingsRetrieved,
+        skippedDuplicates,
+        filteredOutByPreferences,
+        rejectedDetails: rejectedDetails.slice(0, 10),
+        searchProviderUsed: runAutonomous ? String(routedSearch.providerUsed) : null,
+        searchUrlsFound: routedSearch.sourceUrls.length,
+      },
     };
   }
 
@@ -438,7 +504,14 @@ List ONLY genuine opportunity titles and exact official website/application URLs
   const seenKeys = new Set<string>();
   for (const c of [...directCandidates, ...aiCandidates]) {
     const check = filterExtractedCandidateByPreferences(c, params.searchContext, params.domain);
-    if (!check.accepted) continue;
+    if (!check.accepted) {
+      filteredOutByPreferences += 1;
+      rejectedDetails.push({
+        title: c.title ?? "Untitled",
+        reason: check.reason ?? "Filtered by preferences or quality rules",
+      });
+      continue;
+    }
     const key = (c.sourceUrls[0] ?? c.officialWebsite ?? c.applicationUrl ?? c.title ?? "").toLowerCase();
     if (!seenKeys.has(key)) {
       seenKeys.add(key);
@@ -447,6 +520,14 @@ List ONLY genuine opportunity titles and exact official website/application URLs
   }
 
   const directUrls = mergedCandidates.map((c) => c.sourceUrls[0] ?? c.officialWebsite ?? c.applicationUrl ?? "").filter(Boolean);
+  const finalNote =
+    mergedCandidates.length === 0 && !limitationNote
+      ? skippedDuplicates > 0
+        ? `Skipped ${skippedDuplicates} already-discovered duplicate(s); 0 new listings.`
+        : filteredOutByPreferences > 0
+        ? `Evaluated ${filteredOutByPreferences} candidate(s), all excluded by location, role, or expiration filters.`
+        : `No open matching opportunities found from ${routedSearch.sourceUrls.length} retrieved URL(s).`
+      : limitationNote;
 
   await params.supabase.from("discovery_runs").insert({
     user_id: params.userId,
@@ -457,7 +538,7 @@ List ONLY genuine opportunity titles and exact official website/application URLs
     cache_hits: cacheHits,
     duration_ms: Date.now() - startedAt,
     status: mergedCandidates.length > 0 ? "completed" : "partial",
-    notes: limitationNote,
+    notes: finalNote,
   });
 
   return {
@@ -465,8 +546,18 @@ List ONLY genuine opportunity titles and exact official website/application URLs
     groundingModelUsed,
     analysisModelUsed,
     groundingUrls: [...new Set([...directUrls, ...candidateUrls])],
-    limitationNote,
+    limitationNote: finalNote,
     candidates: mergedCandidates.slice(0, params.maxResults),
+    diagnostics: {
+      mode: params.mode ?? "all",
+      sourcesScanned: sourcesChecked,
+      rawListingsRetrieved,
+      skippedDuplicates,
+      filteredOutByPreferences,
+      rejectedDetails: rejectedDetails.slice(0, 10),
+      searchProviderUsed: runAutonomous ? String(routedSearch.providerUsed) : null,
+      searchUrlsFound: routedSearch.sourceUrls.length,
+    },
   };
 }
 

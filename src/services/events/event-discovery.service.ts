@@ -274,15 +274,20 @@ export async function runAutonomousEventDiscovery(
       | "community"
       | "university"
       | "workshops";
+    mode?: "my_sources" | "autonomous" | "all";
   } = {}
 ): Promise<{
   queriesExecuted: string[];
   candidatesEvaluated: number;
   verifiedOpenAdded: number;
   reviewQueueAdded: number;
+  savedNewCount: number;
+  verifiedCount: number;
+  reviewQueueCount: number;
   groundingUrls: string[];
   discoveryMode: "search_grounded" | "official_sources_fallback";
   limitationNote: string | null;
+  diagnostics?: unknown;
 }> {
   const [profileRes, careerRes, prefsRes, orgsRes, agentRes] = await Promise.all([
     supabase.from("user_profiles").select("*").eq("id", userId).maybeSingle(),
@@ -352,6 +357,7 @@ export async function runAutonomousEventDiscovery(
     availableCategories: ["Tech Event", "Workshop", "Webinar"],
     maxResults: maxItems,
     searchContext,
+    mode: opts.mode ?? "all",
   });
 
   let verifiedOpenAdded = 0;
@@ -390,6 +396,7 @@ export async function runAutonomousEventDiscovery(
       skillMatch,
       prefs,
       followedOrganizers,
+      eligibilityStatus: eligibility.status,
     });
 
     let gate = determinePublicationGate({
@@ -505,9 +512,13 @@ export async function runAutonomousEventDiscovery(
     candidatesEvaluated: twoStage.candidates.length,
     verifiedOpenAdded,
     reviewQueueAdded,
+    savedNewCount: verifiedOpenAdded + reviewQueueAdded,
+    verifiedCount: verifiedOpenAdded,
+    reviewQueueCount: reviewQueueAdded,
     groundingUrls: twoStage.groundingUrls,
     discoveryMode: twoStage.discoveryMode,
     limitationNote: twoStage.limitationNote,
+    diagnostics: twoStage.diagnostics,
   };
 }
 

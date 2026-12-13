@@ -18,6 +18,7 @@ const THIRD_PARTY_AGGREGATORS = new Set([
   "devfolio.co",
   "devpost.com",
   "linkedin.com",
+  "lnkd.in",
   "instagram.com",
   "t.me",
   "youtube.com",
@@ -218,16 +219,24 @@ export async function verifyExtractedOpportunity(params: {
   }
 
   // Deterministic official job-detail page verification requiring positive listing-specific evidence
+  const isSignInOrAuthUrl = (u: string) =>
+    /\/(signin|login|auth)\b|accounts\.google\.com|account\.amazon\.jobs/i.test(u);
+
   if (
     primaryUrl &&
     officialDomainVerified &&
     status !== "suspicious" &&
     status !== "officially_verified" &&
+    !isSignInOrAuthUrl(primaryUrl) &&
     !isGenericLandingPageCandidate(params.candidate.title, primaryUrl)
   ) {
     try {
       const pageRes = await safeFetchPublicWebPage(primaryUrl, 8_000);
-      if (pageRes.statusCode === 200) {
+      const redirectedToAuthOrLanding =
+        isSignInOrAuthUrl(pageRes.finalUrl) ||
+        isGenericLandingPageCandidate(params.candidate.title, pageRes.finalUrl);
+
+      if (pageRes.statusCode === 200 && !redirectedToAuthOrLanding) {
         const extractedPage = extractReadableTextFromHtml(pageRes.bodyText);
         const readable = `${extractedPage.title ?? ""} ${extractedPage.text}`.toLowerCase();
         const rawLower = pageRes.bodyText.toLowerCase();
