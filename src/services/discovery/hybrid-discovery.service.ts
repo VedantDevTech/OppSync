@@ -14,7 +14,10 @@ import {
 } from "@/lib/security/ssrf";
 import { sanitizeExternalUrl } from "@/lib/utils/dedupe";
 import { buildOpportunityExtractionPrompt } from "@/prompts/opportunity-prompts";
-import { extractExplicitGraduationYears } from "@/services/ai/personalization.service";
+import {
+  detectAllowedDegreeLevels,
+  extractExplicitGraduationYears,
+} from "@/services/ai/personalization.service";
 import { probeCareerSourceWithAdapter } from "@/services/discovery/adapters.service";
 import {
   filterExtractedCandidateByPreferences,
@@ -92,6 +95,159 @@ export interface TwoStageDiscoveryOutput {
     cachedQueries: string[];
     skippedQueries: string[];
     failedQueries: string[];
+  };
+}
+
+type DirectProbedListingItem = Awaited<
+  ReturnType<typeof probeCareerSourceWithAdapter>
+>["listings"][number];
+
+export function buildDirectSourceCandidate(
+  item: DirectProbedListingItem,
+  orgName: string,
+  availableCategories: string[],
+  domain: DiscoveryDomainType
+): ExtractedOpportunityCandidate {
+  const rawMeta = (item.rawMetadata ?? {}) as Record<string, unknown>;
+  const reqId =
+    typeof rawMeta.requisitionId === "string" ? rawMeta.requisitionId : item.externalId;
+  const basicQuals =
+    typeof rawMeta.basicQualifications === "string" ? rawMeta.basicQualifications : null;
+  const prefQuals =
+    typeof rawMeta.preferredQualifications === "string"
+      ? rawMeta.preferredQualifications
+      : null;
+
+  const rawElig = (rawMeta.eligibility ?? {}) as Record<string, unknown>;
+  const structuredDegrees = Array.isArray(rawElig.degrees)
+    ? (rawElig.degrees as unknown[]).filter((d): d is string => typeof d === "string")
+    : [];
+  const structuredEducation = Array.isArray(rawElig.education)
+    ? (rawElig.education as unknown[]).filter((e): e is string => typeof e === "string")
+    : [];
+
+  let resolvedDegrees = structuredDegrees;
+  if (resolvedDegrees.length === 0 && structuredEducation.length === 0) {
+    const mandatoryQualText = [item.title, basicQuals].filter(Boolean).join(" ");
+    const levels = detectAllowedDegreeLevels(mandatoryQualText, item.title);
+    if (levels.hasAnyConstraint) {
+      resolvedDegrees = [
+        [
+          levels.undergrad ? "Bachelor's" : null,
+          levels.masters ? "Master's" : null,
+          levels.phd ? "PhD" : null,
+        ]
+          .filter(Boolean)
+          .join(" or "),
+      ];
+    }
+  }
+
+  const structuredGradYears = Array.isArray(rawElig.graduationYears)
+    ? (rawElig.graduationYears as unknown[]).filter((y): y is number => typeof y === "number")
+    : Array.isArray(rawMeta.graduationYears)
+    ? (rawMeta.graduationYears as unknown[]).filter((y): y is number => typeof y === "number")
+    : [];
+  const inferredGradYears =
+    structuredGradYears.length > 0
+      ? structuredGradYears
+      : extractExplicitGraduationYears(basicQuals ?? "");
+
+  const structuredAcademicYears = Array.isArray(rawElig.academicYears)
+    ? (rawElig.academicYears as unknown[]).filter((y): y is string => typeof y === "string")
+    : [];
+  const structuredBranches = Array.isArray(rawElig.eligibleBranches)
+    ? (rawElig.eligibleBranches as unknown[]).filter((b): b is string => typeof b === "string")
+    : [];
+  const structuredScore =
+    typeof rawElig.academicScoreRequirement === "string"
+      ? rawElig.academicScoreRequirement
+      : null;
+  const structuredExp =
+    typeof rawElig.experience === "string" ? rawElig.experience : null;
+  const structuredWorkAuth =
+    typeof rawElig.workAuthorization === "string" ? rawElig.workAuthorization : null;
+  const structuredAge =
+    typeof rawElig.ageRequirement === "string" ? rawElig.ageRequirement : null;
+
+  return {
+    title: item.title,
+    organization: item.companyName || orgName,
+    category: availableCategories[0] ?? "Opportunity",
+    subcategory:
+      typeof rawMeta.jobCategory === "string" && rawMeta.jobCategory
+        ? rawMeta.jobCategory
+        : availableCategories[0] ?? "Opportunity",
+    shortDescription: `${item.title} at ${item.companyName || orgName}${
+      item.locationText ? ` (${item.locationText})` : ""
+    }.`,
+    detailedBrief: {
+      overview: item.descriptionSnippet,
+      eligibilitySummary: basicQuals,
+      requiredSkillsSummary: prefQuals ?? basicQuals,
+      benefitsSummary: null,
+      importantDatesSummary:
+        item.deadlineDate ??
+        (item.postingDate ? `Posted ${item.postingDate}` : "Rolling / Open"),
+      applicationProcessSummary: null,
+      importantInstructions: reqId ? [`Requisition ID: ${reqId}`] : [],
+      recommendedNextAction:
+        "Review official qualification requirements and apply on the official career portal.",
+    },
+    detailedDescription:
+      [item.descriptionSnippet, basicQuals, prefQuals].filter(Boolean).join("\n\n") || null,
+    officialWebsite: item.url,
+    applicationUrl: item.applicationUrl ?? item.url,
+    sourceUrls: [item.url],
+    eligibility: {
+      education: structuredEducation,
+      degrees: resolvedDegrees,
+      graduationYears: [...new Set(inferredGradYears)],
+      academicYears: structuredAcademicYears,
+      eligibleBranches: structuredBranches,
+      academicScoreRequirement: structuredScore,
+      requiredSkills: [],
+      preferredSkills: [],
+      experience: structuredExp,
+      locationRestrictions: item.locationText,
+      workAuthorization: structuredWorkAuth,
+      ageRequirement: structuredAge,
+      additionalRequirements: basicQuals ? [basicQuals.slice(0, 300)] : [],
+    },
+    importantDates: item.deadlineDate
+      ? [
+          {
+            kind: "application_deadline",
+            label: "Deadline",
+            date: item.deadlineDate,
+            dateTimeIso: null,
+            precision: "date",
+            timezone: "UTC",
+            confidence: "high",
+            evidenceExcerpt: "Structured source listing",
+          },
+        ]
+      : [],
+    location: item.locationText,
+    participationMode: "unknown",
+    stipend: null,
+    salary: null,
+    prize: null,
+    registrationFee: null,
+    isFree: null,
+    currency: null,
+    travelSupport: null,
+    accommodationSupport: null,
+    duration: null,
+    teamSize: null,
+    rounds: [],
+    applicationInstructions: [],
+    submissionRequirements: [],
+    contactInfo: null,
+    tags: [domain, orgName, ...(reqId ? [`req:${reqId}`] : [])],
+    missingFields: item.deadlineDate ? [] : ["deadline"],
+    warnings: [],
+    aiRecommendations: [],
   };
 }
 
@@ -248,133 +404,9 @@ List ONLY genuine opportunity titles and exact official website/application URLs
             continue;
           }
           knownUrls.add(item.url);
-          const rawMeta = (item.rawMetadata ?? {}) as Record<string, unknown>;
-          const reqId = typeof rawMeta.requisitionId === "string" ? rawMeta.requisitionId : item.externalId;
-          const basicQuals = typeof rawMeta.basicQualifications === "string" ? rawMeta.basicQualifications : null;
-          const prefQuals = typeof rawMeta.preferredQualifications === "string" ? rawMeta.preferredQualifications : null;
-
-          const qualText = [item.title, item.descriptionSnippet, basicQuals]
-            .filter(Boolean)
-            .join(" ");
-          const cleanDegreeText = qualText.replace(
-            /\bms\s+(?:excel|office|word|powerpoint|outlook|teams|access|project|azure|sql|visio|sharepoint|dynamics|windows|365)\b/gi,
-            " "
+          directCandidates.push(
+            buildDirectSourceCandidate(item, orgName, params.availableCategories, params.domain)
           );
-          const inferredDegrees: string[] = [];
-          if (/\b(bachelor|b\.?tech|b\.?e\.?|bs\/ms|b\.?sc|undergraduate)\b/i.test(cleanDegreeText)) {
-            inferredDegrees.push("Bachelor's");
-          }
-          if (
-            /\b(master'?s?|m\.?tech|bs\/ms|postgraduate)\b/i.test(cleanDegreeText) ||
-            /\bM\.?S\.?(?=\s*(?:\/|or|and|,|\)|in\b|degree))/i.test(cleanDegreeText)
-          ) {
-            inferredDegrees.push("Master's");
-          }
-          if (/\b(phd|ph\.d\.|doctorate|doctoral)\b/i.test(cleanDegreeText)) {
-            inferredDegrees.push("PhD");
-          }
-          const rawElig = (rawMeta.eligibility ?? {}) as Record<string, unknown>;
-          const structuredGradYears = Array.isArray(rawElig.graduationYears)
-            ? (rawElig.graduationYears as unknown[]).filter((y): y is number => typeof y === "number")
-            : Array.isArray(rawMeta.graduationYears)
-            ? (rawMeta.graduationYears as unknown[]).filter((y): y is number => typeof y === "number")
-            : [];
-          const inferredGradYears =
-            structuredGradYears.length > 0
-              ? structuredGradYears
-              : extractExplicitGraduationYears(
-                  [basicQuals, item.descriptionSnippet].filter(Boolean).join(" ")
-                );
-          const structuredAcademicYears = Array.isArray(rawElig.academicYears)
-            ? (rawElig.academicYears as unknown[]).filter((y): y is string => typeof y === "string")
-            : [];
-          const structuredBranches = Array.isArray(rawElig.eligibleBranches)
-            ? (rawElig.eligibleBranches as unknown[]).filter((b): b is string => typeof b === "string")
-            : [];
-          const structuredScore =
-            typeof rawElig.academicScoreRequirement === "string"
-              ? rawElig.academicScoreRequirement
-              : null;
-          const structuredExp =
-            typeof rawElig.experience === "string" ? rawElig.experience : null;
-          const structuredWorkAuth =
-            typeof rawElig.workAuthorization === "string" ? rawElig.workAuthorization : null;
-          const structuredAge =
-            typeof rawElig.ageRequirement === "string" ? rawElig.ageRequirement : null;
-
-          directCandidates.push({
-            title: item.title,
-            organization: item.companyName || orgName,
-            category: params.availableCategories[0] ?? "Opportunity",
-            subcategory:
-              typeof rawMeta.jobCategory === "string" && rawMeta.jobCategory
-                ? rawMeta.jobCategory
-                : params.availableCategories[0] ?? "Opportunity",
-            shortDescription: `${item.title} at ${item.companyName || orgName}${item.locationText ? ` (${item.locationText})` : ""}.`,
-            detailedBrief: {
-              overview: item.descriptionSnippet,
-              eligibilitySummary: basicQuals,
-              requiredSkillsSummary: prefQuals ?? basicQuals,
-              benefitsSummary: null,
-              importantDatesSummary: item.deadlineDate ?? (item.postingDate ? `Posted ${item.postingDate}` : "Rolling / Open"),
-              applicationProcessSummary: null,
-              importantInstructions: reqId ? [`Requisition ID: ${reqId}`] : [],
-              recommendedNextAction: "Review official qualification requirements and apply on the official career portal.",
-            },
-            detailedDescription: [item.descriptionSnippet, basicQuals, prefQuals].filter(Boolean).join("\n\n") || null,
-            officialWebsite: item.url,
-            applicationUrl: item.applicationUrl ?? item.url,
-            sourceUrls: [item.url],
-            eligibility: {
-              education: [],
-              degrees: inferredDegrees,
-              graduationYears: [...new Set(inferredGradYears)],
-              academicYears: structuredAcademicYears,
-              eligibleBranches: structuredBranches,
-              academicScoreRequirement: structuredScore,
-              requiredSkills: [],
-              preferredSkills: [],
-              experience: structuredExp,
-              locationRestrictions: item.locationText,
-              workAuthorization: structuredWorkAuth,
-              ageRequirement: structuredAge,
-              additionalRequirements: basicQuals ? [basicQuals.slice(0, 300)] : [],
-            },
-            importantDates: item.deadlineDate
-              ? [
-                  {
-                    kind: "application_deadline",
-                    label: "Deadline",
-                    date: item.deadlineDate,
-                    dateTimeIso: null,
-                    precision: "date",
-                    timezone: "UTC",
-                    confidence: "high",
-                    evidenceExcerpt: "Structured source listing",
-                  },
-                ]
-              : [],
-            location: item.locationText,
-            participationMode: "unknown",
-            stipend: null,
-            salary: null,
-            prize: null,
-            registrationFee: null,
-            isFree: null,
-            currency: null,
-            travelSupport: null,
-            accommodationSupport: null,
-            duration: null,
-            teamSize: null,
-            rounds: [],
-            applicationInstructions: [],
-            submissionRequirements: [],
-            contactInfo: null,
-            tags: [params.domain, orgName, ...(reqId ? [`req:${reqId}`] : [])],
-            missingFields: item.deadlineDate ? [] : ["deadline"],
-            warnings: [],
-            aiRecommendations: [],
-          });
         }
         if (probe.listings.length === 0 && probe.pageTextForAi.length >= 160) {
           fallbackTexts.push(`Source ${orgName} (${srcUrl}):\n${probe.pageTextForAi.slice(0, 3500)}`);

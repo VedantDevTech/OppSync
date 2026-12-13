@@ -37,23 +37,47 @@ function extractMandatoryClauses(text: string): string {
     .join(" ");
 }
 
-function detectAllowedDegreeLevels(text: string): {
+export function detectAllowedDegreeLevels(
+  text: string,
+  titleText = ""
+): {
   undergrad: boolean;
   masters: boolean;
   phd: boolean;
   hasAnyConstraint: boolean;
 } {
+  const cleanedTitle = stripMsProductTerms(titleText);
+  const titleHasPhd = /\b(phd|ph\.d\.|doctorate|doctoral)\b/i.test(cleanedTitle);
+  const titleHasUndergrad =
+    /\b(undergraduate|b\.?tech|btech|bachelor'?s?|b\.?sc|bsc|bca|b\.?des|b\.?com|bba)\b/i.test(
+      cleanedTitle
+    ) ||
+    /\bB\.E\.?(?=\s|$|\/|,|\)|in\b|degree)/.test(cleanedTitle) ||
+    /\bBE(?=\s*(?:\/|,|\)|in\b|degree)|$)/.test(cleanedTitle) ||
+    /\bB\.?S\.?(?=\s|$|\/|,|\)|in\b|degree|or\b|and\b)/.test(cleanedTitle);
+  const titleHasMasters =
+    /\b(master'?s?|m\.?tech|mtech|mca|mba|postgraduate)\b/i.test(cleanedTitle) ||
+    /\bM\.?S\.?(?=\s|$|\/|,|\)|in\b|degree|or\b|and\b)/.test(cleanedTitle) ||
+    /\bM\.E\.?(?=\s|$|\/|,|\)|in\b|degree)/.test(cleanedTitle);
+
+  // Standalone mandatory PhD title without explicit undergrad/masters alternative in title
+  if (titleHasPhd && !titleHasUndergrad && !titleHasMasters) {
+    return { undergrad: false, masters: false, phd: true, hasAnyConstraint: true };
+  }
+
   const cleaned = stripMsProductTerms(text);
   const hasUndergrad =
     /\b(undergraduate|b\.?tech|btech|bachelor'?s?|b\.?sc|bsc|bca|b\.?des|b\.?com|bba)\b/i.test(
       cleaned
     ) ||
-    /\bB\.?E\.?(?=\s|$|\/|,|\)|in\b|degree)/i.test(cleaned) ||
-    /\bB\.?S\.?(?=\s*(?:\/|or|and|,|\)|in\b|degree))/i.test(cleaned);
+    /\bB\.E\.?(?=\s|$|\/|,|\)|in\b|degree)/.test(cleaned) ||
+    /\bBE(?=\s*(?:\/|,|\)|in\b|degree)|$)/.test(cleaned) ||
+    /\bB\.?S\.?(?=\s|$|\/|,|\)|in\b|degree|or\b|and\b)/.test(cleaned);
   const hasMasters =
     /\b(master'?s?|m\.?tech|mtech|mca|mba|postgraduate)\b/i.test(cleaned) ||
-    /\bM\.?S\.?(?=\s*(?:\/|or|and|,|\)|in\b|degree))/i.test(cleaned) ||
-    /\bM\.?E\.?(?=\s*(?:\/|,|\)|in\b|degree))/i.test(cleaned);
+    /\bM\.?S\.?(?=\s|$|\/|,|\)|in\b|degree|or\b|and\b)/.test(cleaned) ||
+    /\bM\.E\.?(?=\s|$|\/|,|\)|in\b|degree)/.test(cleaned) ||
+    /\bME(?=\s*(?:\/|,|\)|in\b|degree)|$)/.test(cleaned);
   const hasPhd = /\b(phd|ph\.d\.|doctorate|doctoral)\b/i.test(cleaned);
 
   // Conjunctive prerequisite: e.g. "Bachelor's degree and currently enrolled in a PhD program"
@@ -97,6 +121,16 @@ function normalizeAcademicYear(raw: string): number | null {
   if (/\b(3rd|third|junior|pre-?final|penultimate|year\s*3)\b|^3$/.test(s)) return 3;
   if (/\b(4th|fourth|senior|final\s+year|year\s*4)\b|^4$/.test(s)) return 4;
   return null;
+}
+
+function extractAcademicYearNumbers(raw: string): number[] {
+  const nums = new Set<number>();
+  const s = raw.toLowerCase();
+  if (/\b(1st|first|freshman|year\s*1)\b|^1$/.test(s)) nums.add(1);
+  if (/\b(2nd|second|sophomore|year\s*2)\b|^2$/.test(s)) nums.add(2);
+  if (/\b(3rd|third|junior|pre-?final|penultimate|year\s*3)\b|^3$/.test(s)) nums.add(3);
+  if (/\b(4th|fourth|senior|final\s+year|year\s*4)\b|^4$/.test(s)) nums.add(4);
+  return [...nums];
 }
 
 const BRANCH_GROUPS: Array<{ group: string; patterns: RegExp[] }> = [
@@ -159,41 +193,59 @@ function parseAcademicScore(
   const numMatch = s.match(/(\d+(?:\.\d+)?)/);
   if (!numMatch) return null;
   const value = Number(numMatch[1]);
-  if (Number.isNaN(value)) return null;
+  if (Number.isNaN(value) || value < 0) return null;
 
-  if (s.includes("%") || s.includes("percent") || value > 10) {
-    return { value, scale: "percent" };
+  const hasPercent = s.includes("%") || /\bpercent(?:age)?\b/.test(s);
+  const hasGpa4 =
+    /\/\s*4(?:\.0)?\b|\bout\s+of\s+4(?:\.0)?\b|\b4\.0\s+scale\b/.test(s) ||
+    (/\bgpa\b/.test(s) && !/\bcgpa\b/.test(s) && !/\/\s*10\b|\bout\s+of\s+10\b/.test(s));
+  const hasCgpa10 =
+    /\bcgpa\b|\/\s*10(?:\.0)?\b|\bout\s+of\s+10(?:\.0)?\b|\b10\.0\s+scale\b/.test(s);
+
+  // Contradictory scale markers (e.g. "7 CGPA out of 4") -> unknown
+  if ((hasCgpa10 && hasGpa4) || (hasPercent && (hasCgpa10 || hasGpa4))) {
+    return { value, scale: "unknown" };
   }
-  if (s.includes("/4") || s.includes("4.0") || (s.includes("gpa") && !s.includes("cgpa") && value <= 4.0)) {
-    return { value, scale: "gpa4" };
+
+  if (hasPercent) {
+    return value <= 100 ? { value, scale: "percent" } : { value, scale: "unknown" };
   }
-  if (s.includes("cgpa") || s.includes("/10") || s.includes("10.0") || value <= 10) {
-    return { value, scale: "cgpa10" };
+  if (hasGpa4) {
+    return value <= 4.0 ? { value, scale: "gpa4" } : { value, scale: "unknown" };
   }
+  if (hasCgpa10) {
+    return value <= 10.0 ? { value, scale: "cgpa10" } : { value, scale: "unknown" };
+  }
+
+  // Bare number without explicit scale indicator -> unknown (never guess scale)
   return { value, scale: "unknown" };
 }
 
 /**
- * Extract graduation years ONLY when evidence explicitly references graduation/batch eligibility.
- * Never converts internship start dates, academic sessions, or deadlines into graduation years.
+ * Extract graduation years ONLY when evidence explicitly references exact graduation/batch eligibility.
+ * Never converts internship start dates, academic sessions, deadlines, inequalities ("by 2028"), or ranges ("2026-2028") into exact allowed-year sets.
  */
 export function extractExplicitGraduationYears(text: string): number[] {
   if (!text) return [];
   const years = new Set<number>();
-  const patterns = [
-    /\b(?:graduat(?:e|ing|ion)\s+(?:in|by|between|class\s+of|year\s*:?\s*)?|class\s+of\s+|batch\s+(?:of\s+)?|expected\s+(?:graduation|completion)\s+(?:in|by)\s+)(202[0-9]|203[0-5])\b/gi,
-    /\b(202[0-9]|203[0-5])\s*(?:batch|pass-?out|graduates?|graduating)\b/gi,
+  const exactListPatterns = [
+    /\b(?:graduat(?:e|ing|ion)\s+(?:in|of|year\s*:?)\s+|class\s+of\s+|batch\s+(?:of\s+)?)((?:202[0-9]|203[0-5])(?:\s*(?:,|\/|\bor\b|\band\b)\s*(?:202[0-9]|203[0-5]))*)(?!\s*[-–]\s*20\d{2})/gi,
+    /\b((?:202[0-9]|203[0-5])(?:\s*(?:,|\/|\bor\b)\s*(?:202[0-9]|203[0-5]))*)\s*(?:batch|pass-?out|graduates?|graduating)\b/gi,
   ];
-  for (const pat of patterns) {
+  for (const pat of exactListPatterns) {
     for (const m of text.matchAll(pat)) {
-      const yr = Number(m[1]);
-      if (yr >= 2020 && yr <= 2035) years.add(yr);
-    }
-  }
-  // Handle "graduating in 2027 or Class of 2028" / "2027/2028 batch"
-  for (const m of text.matchAll(/\b(?:graduat(?:e|ing|ion)|class\s+of|batch)\b[^.;\n]{0,40}/gi)) {
-    for (const ym of m[0].matchAll(/\b(202[0-9]|203[0-5])\b/g)) {
-      years.add(Number(ym[1]));
+      const idx = m.index ?? 0;
+      const prefix = text.slice(Math.max(0, idx - 15), idx);
+      if (/\b20\d{2}\s*[-–]\s*$/i.test(prefix) || /\b(?:to|by|before)\s*$/i.test(prefix)) {
+        continue;
+      }
+      const listSegment = m[1] ?? "";
+      // Skip ranges like "2026-2028"
+      if (/\b20\d{2}\s*[-–to]+\s*20\d{2}\b/i.test(listSegment)) continue;
+      for (const ym of listSegment.matchAll(/\b(202[0-9]|203[0-5])\b/g)) {
+        const yr = Number(ym[1]);
+        if (yr >= 2020 && yr <= 2035) years.add(yr);
+      }
     }
   }
   return [...years].sort((a, b) => a - b);
@@ -272,7 +324,10 @@ export function evaluateEligibilityAgainstProfile(
     .filter(Boolean)
     .join(" ");
 
-  const allowedLevels = detectAllowedDegreeLevels(combinedDegreeContext);
+  const allowedLevels = detectAllowedDegreeLevels(
+    combinedDegreeContext,
+    titleMandatory
+  );
 
   const degreeReqs =
     elig.degrees.length > 0 || elig.education.length > 0
@@ -303,11 +358,15 @@ export function evaluateEligibilityAgainstProfile(
       const userIsUndergrad =
         /\b(undergraduate|b\.?tech|btech|bachelor|b\.?sc|bsc|bca|b\.?des|b\.?com|bba)\b/i.test(
           normUser
-        ) || /\bB\.?E\.?(?=\s|$|\/|,)/i.test(userDeg);
+        ) ||
+        /\bB\.E\.?(?=\s|$|\/|,)/.test(userDeg) ||
+        /\bBE(?=\s*(?:\/|,)|$)/.test(userDeg) ||
+        /\bB\.?S\.?(?=\s|$|\/|,)/.test(userDeg);
       const userIsPhd = /\b(phd|ph\.d\.|doctorate|doctoral)\b/i.test(normUser);
       const userIsMasters =
         /\b(master|m\.?tech|mtech|mca|mba|postgraduate)\b/i.test(normUser) ||
-        /\bM\.?S\.?(?=\s|$|\/|,)/i.test(userDeg);
+        /\bM\.?S\.?(?=\s|$|\/|,)/.test(userDeg) ||
+        /\bM\.E\.?(?=\s|$|\/|,)/.test(userDeg);
 
       const userHasKnownLevel = userIsUndergrad || userIsMasters || userIsPhd;
       const matchesAllowed =
@@ -402,24 +461,29 @@ export function evaluateEligibilityAgainstProfile(
     ).trim();
     if (userYear) {
       const normUserNum = normalizeAcademicYear(userYear);
-      const normUserYear = userYear.toLowerCase();
-      const hit = elig.academicYears.some((y) => {
-        const reqNum = normalizeAcademicYear(y);
-        if (normUserNum !== null && reqNum !== null) {
-          return normUserNum === reqNum;
-        }
-        return normUserYear === y.toLowerCase();
-      });
-      if (!hit) hasHardMismatch = true;
-      reasons.push({
-        criterion: "Academic Year",
-        requirement: reqYears,
-        userValue: userYear,
-        outcome: hit ? "matches" : "mismatch",
-        explanation: hit
-          ? `Your academic year (${userYear}) matches ${reqYears}.`
-          : `Mandatory academic year mismatch: requires ${reqYears}, profile lists ${userYear}.`,
-      });
+      const reqNums = elig.academicYears.flatMap((y) => extractAcademicYearNumbers(y));
+      if (normUserNum !== null && reqNums.length > 0) {
+        const hit = reqNums.includes(normUserNum);
+        if (!hit) hasHardMismatch = true;
+        reasons.push({
+          criterion: "Academic Year",
+          requirement: reqYears,
+          userValue: userYear,
+          outcome: hit ? "matches" : "mismatch",
+          explanation: hit
+            ? `Your academic year (${userYear}) matches ${reqYears}.`
+            : `Mandatory academic year mismatch: requires ${reqYears}, profile lists ${userYear}.`,
+        });
+      } else {
+        hasUnclearOrMissing = true;
+        reasons.push({
+          criterion: "Academic Year",
+          requirement: reqYears,
+          userValue: userYear,
+          outcome: "needs_confirmation",
+          explanation: `Review academic year alignment (${userYear} vs ${reqYears}).`,
+        });
+      }
     } else {
       hasUnclearOrMissing = true;
       reasons.push({
@@ -446,24 +510,59 @@ export function evaluateEligibilityAgainstProfile(
     const userBranchSource = explicitBranch || (career?.degree ?? "").trim();
     const userBranchGroups = classifyBranchGroups(userBranchSource);
 
-    if (userBranchSource && userBranchGroups.length > 0) {
-      const reqGroups = classifyBranchGroups(elig.eligibleBranches.join(" "));
+    const reqBranchJoined = elig.eligibleBranches.join(" ");
+    const isOpenAllBranches =
+      /\b(any\s+(?:branch|major|discipline|stream|engineering|degree)|all\s+branches)\b/i.test(
+        reqBranchJoined
+      );
+    const allowsRelatedField =
+      /\b(related\s+field|or\s+related|equivalent\s+field|cognate\s+discipline)\b/i.test(
+        reqBranchJoined
+      );
+
+    if (isOpenAllBranches) {
+      reasons.push({
+        criterion: "Branch / Major",
+        requirement: reqBranches,
+        userValue: userBranchSource || null,
+        outcome: "matches",
+        explanation: `Open to ${reqBranches}.`,
+      });
+    } else if (userBranchSource && userBranchGroups.length > 0) {
+      const reqGroups = classifyBranchGroups(reqBranchJoined);
       const hit =
         reqGroups.length > 0
           ? userBranchGroups.some((g) => reqGroups.includes(g))
           : elig.eligibleBranches.some(
               (b) => b.trim().toLowerCase() === userBranchSource.toLowerCase()
             );
-      if (!hit) hasHardMismatch = true;
-      reasons.push({
-        criterion: "Branch / Major",
-        requirement: reqBranches,
-        userValue: userBranchSource,
-        outcome: hit ? "matches" : "mismatch",
-        explanation: hit
-          ? `Your branch (${userBranchSource}) matches ${reqBranches}.`
-          : `Mandatory branch mismatch: requires ${reqBranches}, profile lists ${userBranchSource}.`,
-      });
+      if (hit) {
+        reasons.push({
+          criterion: "Branch / Major",
+          requirement: reqBranches,
+          userValue: userBranchSource,
+          outcome: "matches",
+          explanation: `Your branch (${userBranchSource}) matches ${reqBranches}.`,
+        });
+      } else if (allowsRelatedField || reqGroups.length === 0) {
+        hasUnclearOrMissing = true;
+        reasons.push({
+          criterion: "Branch / Major",
+          requirement: reqBranches,
+          userValue: userBranchSource,
+          outcome: "needs_confirmation",
+          explanation: `Opportunity allows ${reqBranches}; confirm whether ${userBranchSource} qualifies.`,
+        });
+      } else {
+        hasHardMismatch = true;
+        reasons.push({
+          criterion: "Branch / Major",
+          requirement: reqBranches,
+          userValue: userBranchSource,
+          outcome: "mismatch",
+          explanation: `Mandatory branch mismatch: requires ${reqBranches}, profile lists ${userBranchSource}.`,
+        });
+      }
     } else {
       hasUnclearOrMissing = true;
       reasons.push({

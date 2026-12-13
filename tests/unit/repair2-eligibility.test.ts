@@ -5,6 +5,7 @@ import {
   extractExplicitGraduationYears,
   filterEligibleForDefaultFeed,
 } from "@/services/ai/personalization.service";
+import { buildDirectSourceCandidate } from "@/services/discovery/hybrid-discovery.service";
 import type { ExtractedOpportunityCandidate } from "@/types/ai";
 import type { CareerProfile, UserProfile } from "@/types/database";
 
@@ -528,5 +529,221 @@ describe("Repair 2 — Mandatory Eligibility & Profile Matching", () => {
       { id: "4", eligibility_status: "unclear" },
     ]);
     expect(feed.map((r) => r.id)).toEqual(["1", "2", "4"]);
+  });
+});
+
+describe("Repair 2 Closure — Nexa Review Corrections", () => {
+  it("Nexa-R2-1: prose 'be' does not match B.E., standalone BS/MS works, and PhD title + undergrad prereq rejects undergrad", () => {
+    const mustBePhd = makeCandidate({
+      title: "Research Intern",
+      eligibility: {
+        education: [],
+        degrees: [],
+        graduationYears: [],
+        academicYears: [],
+        eligibleBranches: [],
+        academicScoreRequirement: null,
+        requiredSkills: [],
+        preferredSkills: [],
+        experience: null,
+        locationRestrictions: null,
+        workAuthorization: null,
+        ageRequirement: null,
+        additionalRequirements: ["Must be a PhD student."],
+      },
+    });
+    const undergradOnMustBePhd = evaluateEligibilityAgainstProfile(
+      mustBePhd,
+      makeProfile(),
+      makeCareer({ education_level: "Undergraduate", degree: "B.Tech Computer Science" })
+    );
+    expect(undergradOnMustBePhd.status).toBe("not_eligible");
+
+    // Standalone BS / MS at end of text & in profile
+    const bsOrMs = makeCandidate({
+      title: "Engineering Intern",
+      eligibility: {
+        education: [],
+        degrees: [],
+        graduationYears: [],
+        academicYears: [],
+        eligibleBranches: [],
+        academicScoreRequirement: null,
+        requiredSkills: [],
+        preferredSkills: [],
+        experience: null,
+        locationRestrictions: null,
+        workAuthorization: null,
+        ageRequirement: null,
+        additionalRequirements: ["Pursuing BS or MS"],
+      },
+    });
+    expect(
+      evaluateEligibilityAgainstProfile(
+        bsOrMs,
+        makeProfile(),
+        makeCareer({ education_level: null, degree: "BS" })
+      ).status
+    ).toBe("eligible");
+    expect(
+      evaluateEligibilityAgainstProfile(
+        bsOrMs,
+        makeProfile(),
+        makeCareer({ education_level: null, degree: "MS" })
+      ).status
+    ).toBe("eligible");
+
+    // Standalone mandatory PhD title + Bachelor's prerequisite must still reject undergrad
+    const phdTitlePlusPrereq = makeCandidate({
+      title: "Software Engineering PhD Intern, Summer 2027",
+      detailedBrief: {
+        overview: null,
+        eligibilitySummary: "Bachelor's degree required; PhD preferred in related research.",
+        requiredSkillsSummary: null,
+        benefitsSummary: null,
+        importantDatesSummary: null,
+        applicationProcessSummary: null,
+        importantInstructions: [],
+        recommendedNextAction: null,
+      },
+    });
+    expect(
+      evaluateEligibilityAgainstProfile(
+        phdTitlePlusPrereq,
+        makeProfile(),
+        makeCareer({ education_level: "Undergraduate", degree: "B.Tech Computer Science" })
+      ).status
+    ).toBe("not_eligible");
+  });
+
+  it("Nexa-R2-2: graduation year extraction avoids nearby start dates/ranges and buildDirectSourceCandidate preserves structured criteria", () => {
+    expect(
+      extractExplicitGraduationYears("Graduating in 2028, internship begins June 2027.")
+    ).toEqual([2028]);
+    expect(
+      extractExplicitGraduationYears("Graduating by 2028 or 2026-2028 batch.")
+    ).toEqual([]);
+
+    const direct = buildDirectSourceCandidate(
+      {
+        title: "PhD Research Intern",
+        url: "https://careers.google.com/jobs/results/777",
+        companyName: "Google",
+        locationText: "Bengaluru, India",
+        descriptionSnippet: "Internship starts June 2027. Must be enrolled in a PhD program.",
+        rawMetadata: {
+          requisitionId: "777",
+          basicQualifications: "Graduating in 2028, internship begins June 2027.",
+          preferredQualifications: "MS Office or Master's preferred.",
+          eligibility: {
+            degrees: ["PhD"],
+            graduationYears: [2028],
+            academicYears: ["3rd Year or 4th Year"],
+            eligibleBranches: ["Computer Science or related field"],
+            academicScoreRequirement: "8.0 CGPA",
+          },
+        },
+      } as never,
+      "Google",
+      ["Internship"],
+      "internship"
+    );
+
+    expect(direct.eligibility.degrees).toEqual(["PhD"]);
+    expect(direct.eligibility.graduationYears).toEqual([2028]);
+    expect(direct.eligibility.academicYears).toEqual(["3rd Year or 4th Year"]);
+    expect(direct.eligibility.eligibleBranches).toEqual(["Computer Science or related field"]);
+    expect(direct.eligibility.academicScoreRequirement).toBe("8.0 CGPA");
+  });
+
+  it("Nexa-R2-3: rejects ambiguous/contradictory/out-of-range score scales without mismatch and avoids hard mismatch on broad branches or multi-year alternatives", () => {
+    // Contradictory/out-of-range score scale ("7 CGPA out of 4") -> needs_confirmation
+    const scoreCand = makeCandidate({
+      eligibility: {
+        education: [],
+        degrees: [],
+        graduationYears: [],
+        academicYears: [],
+        eligibleBranches: [],
+        academicScoreRequirement: "Minimum 8.0 CGPA",
+        requiredSkills: [],
+        preferredSkills: [],
+        experience: null,
+        locationRestrictions: null,
+        workAuthorization: null,
+        ageRequirement: null,
+        additionalRequirements: [],
+      },
+    });
+    const weirdUserScore = evaluateEligibilityAgainstProfile(
+      scoreCand,
+      makeProfile(),
+      makeCareer({ academic_score: "7 CGPA out of 4" })
+    );
+    expect(weirdUserScore.status).toBe("potentially_eligible");
+    expect(
+      weirdUserScore.reasons.some(
+        (r) => r.criterion === "Academic Score" && r.outcome === "needs_confirmation"
+      )
+    ).toBe(true);
+
+    // Bare number without scale -> unknown -> needs_confirmation
+    const bareScore = evaluateEligibilityAgainstProfile(
+      scoreCand,
+      makeProfile(),
+      makeCareer({ academic_score: "8.5" })
+    );
+    expect(bareScore.status).toBe("potentially_eligible");
+
+    // Broad branch ("Computer Science or related field") for Mechanical student -> needs_confirmation, not hard mismatch
+    const broadBranchCand = makeCandidate({
+      eligibility: {
+        education: [],
+        degrees: [],
+        graduationYears: [],
+        academicYears: [],
+        eligibleBranches: ["Computer Science or related field"],
+        academicScoreRequirement: null,
+        requiredSkills: [],
+        preferredSkills: [],
+        experience: null,
+        locationRestrictions: null,
+        workAuthorization: null,
+        ageRequirement: null,
+        additionalRequirements: [],
+      },
+    });
+    const mechOnRelated = evaluateEligibilityAgainstProfile(
+      broadBranchCand,
+      makeProfile(),
+      makeCareer({ degree: "B.Tech Mechanical Engineering" })
+    );
+    expect(mechOnRelated.status).toBe("potentially_eligible");
+
+    // Multi-year alternative ("2nd or 3rd Year") matches 3rd Year
+    const multiYearCand = makeCandidate({
+      eligibility: {
+        education: [],
+        degrees: [],
+        graduationYears: [],
+        academicYears: ["2nd or 3rd Year"],
+        eligibleBranches: [],
+        academicScoreRequirement: null,
+        requiredSkills: [],
+        preferredSkills: [],
+        experience: null,
+        locationRestrictions: null,
+        workAuthorization: null,
+        ageRequirement: null,
+        additionalRequirements: [],
+      },
+    });
+    expect(
+      evaluateEligibilityAgainstProfile(
+        multiYearCand,
+        makeProfile(),
+        makeCareer({ academic_year: "3rd Year" })
+      ).status
+    ).toBe("eligible");
   });
 });
