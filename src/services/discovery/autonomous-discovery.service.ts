@@ -55,39 +55,40 @@ export function buildProfileSearchQueries(params: {
           (v): v is string => Boolean(v)
         );
 
-  const degree = params.career?.degree ?? "undergraduate";
+  const countries = params.searchPrefs?.preferred_countries ?? [];
+  const primaryLoc = countries[0] ?? locations[0] ?? "";
+  const secondaryLoc = locations.find((l) => l.toLowerCase() !== primaryLoc.toLowerCase()) ?? "";
+  const locPhrase = [secondaryLoc, primaryLoc].filter(Boolean).slice(0, 2).join(" ");
   const topSkills = (params.career?.existing_skills ?? [])
     .slice(0, 3)
     .map((s) => s.name);
 
   const queries: string[] = [];
-  const locPhrase = locations.length > 0 ? locations.slice(0, 2).join(" or ") : "";
 
+  // 1. Distinct role-family queries (never forcing graduation year as a mandatory search keyword)
   for (const role of roles.slice(0, 3)) {
-    const q = [
-      role,
-      "internship",
-      locPhrase,
-      "official career",
-    ]
-      .filter(Boolean)
-      .join(" ");
+    const q = [role, "intern", locPhrase, "careers"].filter(Boolean).join(" ");
     queries.push(q);
   }
 
+  // 2. Targeted ATS & official corporate career portal query
+  queries.push(
+    `${roles[0] ?? "Software Engineering"} intern ${primaryLoc} (site:jobs.lever.co OR site:boards.greenhouse.io OR site:myworkdayjobs.com OR site:amazon.jobs)`.trim()
+  );
+
+  // 3. Skills-focused query
   if (topSkills.length > 0) {
     queries.push(
-      `${topSkills.join(" ")} internship ${locPhrase || "remote"} ${degree} official careers`.trim()
+      `${topSkills.join(" ")} internship ${primaryLoc || "remote"} official apply`.trim()
     );
   }
 
-  if (params.followedCompanies.length > 0) {
-    queries.push(
-      `${params.followedCompanies.slice(0, 4).join(" OR ")} student internship careers official`
-    );
+  // 4. Followed companies (split cleanly, never one oversized OR query)
+  for (const company of params.followedCompanies.slice(0, 2)) {
+    queries.push(`${company} intern ${primaryLoc} official careers`.trim());
   }
 
-  return [...new Set(queries)].slice(0, 5);
+  return [...new Set(queries)].slice(0, 6);
 }
 
 export async function parseNaturalLanguageSearchAgent(

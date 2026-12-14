@@ -6,7 +6,9 @@ import {
   getCachedSearchResults,
   saveExtractionCache,
   saveSearchCache,
+  type SearchCacheKeyOptions,
 } from "@/lib/intelligence/caching/multi-cache";
+import { canonicalizeOpportunityUrl } from "@/lib/utils/dedupe";
 import { searchWithExa } from "@/lib/intelligence/providers/exa";
 import { scrapeUrlWithFirecrawl } from "@/lib/intelligence/providers/firecrawl";
 import { invokeGeminiStructured } from "@/lib/intelligence/providers/gemini";
@@ -72,9 +74,87 @@ export function buildSearchProviderOrder(intent: SearchRoutingIntent): ProviderN
   return [...new Set([primaryWeb, semantic, targeted])];
 }
 
+const AGGREGATOR_DIRECTORY_HOSTS = new Set([
+  "internshala.com",
+  "naukri.com",
+  "indeed.com",
+  "glassdoor.com",
+  "glassdoor.co.in",
+  "simplyhired.com",
+  "foundit.in",
+  "shine.com",
+  "freshersworld.com",
+  "linkedin.com",
+]);
+
+export function evaluateSearchResultQuality(items: NormalizedSearchResultItem[]): {
+  sufficient: boolean;
+  uniqueUsableCount: number;
+  officialOrAtsCount: number;
+  reason: string;
+} {
+  if (!items || items.length === 0) {
+    return {
+      sufficient: false,
+      uniqueUsableCount: 0,
+      officialOrAtsCount: 0,
+      reason: "Provider returned 0 search results.",
+    };
+  }
+
+  const seenCanonical = new Set<string>();
+  let uniqueUsableCount = 0;
+  let officialOrAtsCount = 0;
+
+  for (const item of items) {
+    if (isGenericLandingPageCandidate(item.title, item.url)) continue;
+    const canon = canonicalizeOpportunityUrl(item.url) ?? item.url.toLowerCase();
+    if (seenCanonical.has(canon)) continue;
+    seenCanonical.add(canon);
+
+    try {
+      const parsed = new URL(item.url);
+      const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+      const path = parsed.pathname.toLowerCase();
+
+      const isAggregatorDir =
+        AGGREGATOR_DIRECTORY_HOSTS.has(host) &&
+        !/\/(job|jobs\/view|internship\/detail)\//i.test(path);
+      if (isAggregatorDir) continue;
+
+      uniqueUsableCount += 1;
+      if (
+        host.includes("amazon.jobs") ||
+        host.includes("careers.") ||
+        host.includes("jobs.") ||
+        host.endsWith(".myworkdayjobs.com") ||
+        host.endsWith(".ocs.oraclecloud.com") ||
+        host === "boards.greenhouse.io" ||
+        host === "jobs.lever.co" ||
+        host === "jobs.ashbyhq.com" ||
+        host === "jobs.smartrecruiters.com" ||
+        !AGGREGATOR_DIRECTORY_HOSTS.has(host)
+      ) {
+        officialOrAtsCount += 1;
+      }
+    } catch {
+      // Ignore malformed URL
+    }
+  }
+
+  const sufficient = officialOrAtsCount >= 1 || uniqueUsableCount >= 2;
+  return {
+    sufficient,
+    uniqueUsableCount,
+    officialOrAtsCount,
+    reason: sufficient
+      ? `Found ${uniqueUsableCount} unique usable result(s) (${officialOrAtsCount} direct/official).`
+      : "Only generic landing pages, duplicates, or low-signal aggregator directories were returned.",
+  };
+}
+
 export function hasQualitySearchResults(items: NormalizedSearchResultItem[]): boolean {
-  if (!items || items.length === 0) return false;
-  return items.some((item) => !isGenericLandingPageCandidate(item.title, item.url));
+  return evaluateSearchResultQuality(items).sufficient;
 }
 
 export async function executeRoutedSearch(params: {
@@ -93,6 +173,13 @@ export async function executeRoutedSearch(params: {
   items: NormalizedSearchResultItem[];
   sourceUrls: string[];
   errors: Array<{ provider: ProviderName; code: string; message: string }>;
+  providerAttempts?: Array<{
+    provider: ProviderName;
+    status: string;
+    resultsCount: number;
+    cacheHit: boolean;
+    errorCode?: string;
+  }>;
 }> {
   const operation: OperationType =
     params.intent === "semantic"
@@ -101,39 +188,68 @@ export async function executeRoutedSearch(params: {
       ? "targeted_search"
       : "web_search";
 
+  const order = buildSearchProviderOrder(params.intent);
+  const cacheOptions: SearchCacheKeyOptions = {
+    includeDomains: params.includeDomains,
+    maxResults: params.maxResults,
+    freshnessDays: params.freshnessDays,
+  };
+
   if (!params.bypassCache) {
-    const cached = await getCachedSearchResults({
-      supabase: params.supabase,
-      userId: params.userId,
-      provider: params.intent,
-      operation,
-      query: params.query,
-    });
-    if (cached) {
-      await logRoutingDecision({
+    for (const candidateProvider of order) {
+      const cached = await getCachedSearchResults({
         supabase: params.supabase,
         userId: params.userId,
+        provider: candidateProvider,
         operation,
-        moduleName: params.module,
-        selectedProvider: cached.providerName,
-        fallbackProviders: [],
-        aiNecessary: false,
-        cacheHit: true,
-        reason: "Served normalized search results from search_cache (zero external credits).",
+        query: params.query,
+        options: cacheOptions,
       });
-      return {
-        providerUsed: cached.providerName,
-        cacheHit: true,
-        items: cached.items,
-        sourceUrls: cached.sourceUrls,
-        errors: [],
-      };
+      if (cached) {
+        await logRoutingDecision({
+          supabase: params.supabase,
+          userId: params.userId,
+          operation,
+          moduleName: params.module,
+          selectedProvider: cached.providerName,
+          fallbackProviders: [],
+          aiNecessary: false,
+          cacheHit: true,
+          reason: "Served normalized search results from search_cache (zero external credits).",
+        });
+        return {
+          providerUsed: cached.providerName,
+          cacheHit: true,
+          items: cached.items,
+          sourceUrls: cached.sourceUrls,
+          errors: [],
+          providerAttempts: [
+            {
+              provider: cached.providerName,
+              status: "cache_hit",
+              resultsCount: cached.items.length,
+              cacheHit: true,
+            },
+          ],
+        };
+      }
     }
   }
 
-  const order = buildSearchProviderOrder(params.intent);
   const errors: Array<{ provider: ProviderName; code: string; message: string }> = [];
+  const providerAttempts: Array<{
+    provider: ProviderName;
+    status: string;
+    resultsCount: number;
+    cacheHit: boolean;
+    errorCode?: string;
+  }> = [];
   let failedPrimary: ProviderName | null = null;
+  let bestPartial: {
+    provider: ProviderName;
+    items: NormalizedSearchResultItem[];
+    sourceUrls: string[];
+  } | null = null;
 
   for (let i = 0; i < order.length; i += 1) {
     const provider = order[i]!;
@@ -146,10 +262,18 @@ export async function executeRoutedSearch(params: {
     });
 
     if (!avail.allowed) {
+      const code = avail.status.toUpperCase();
       errors.push({
         provider,
-        code: avail.status.toUpperCase(),
+        code,
         message: avail.reason ?? `${provider} unavailable`,
+      });
+      providerAttempts.push({
+        provider,
+        status: "blocked",
+        resultsCount: 0,
+        cacheHit: false,
+        errorCode: code,
       });
       failedPrimary = failedPrimary ?? provider;
       continue;
@@ -187,7 +311,18 @@ export async function executeRoutedSearch(params: {
       resultsCount: res.data?.length ?? 0,
     });
 
-    if (res.status === "success" && res.data && hasQualitySearchResults(res.data)) {
+    const quality =
+      res.status === "success" && res.data
+        ? evaluateSearchResultQuality(res.data)
+        : { sufficient: false, uniqueUsableCount: 0, officialOrAtsCount: 0, reason: "" };
+
+    if (res.status === "success" && res.data && quality.sufficient) {
+      providerAttempts.push({
+        provider,
+        status: "success",
+        resultsCount: res.data.length,
+        cacheHit: false,
+      });
       await logRoutingDecision({
         supabase: params.supabase,
         userId: params.userId,
@@ -212,6 +347,7 @@ export async function executeRoutedSearch(params: {
         items: res.data,
         sourceUrls: res.sourceUrls,
         ttlHours: 8,
+        options: cacheOptions,
       });
 
       return {
@@ -220,21 +356,45 @@ export async function executeRoutedSearch(params: {
         items: res.data,
         sourceUrls: res.sourceUrls,
         errors,
+        providerAttempts,
       };
     }
 
+    if (res.status === "success" && res.data && res.data.length > 0 && !bestPartial) {
+      bestPartial = { provider, items: res.data, sourceUrls: res.sourceUrls };
+    }
+
+    const errCode =
+      res.status === "success"
+        ? "LOW_QUALITY_OR_EMPTY_RESULTS"
+        : res.errorCode ?? "PROVIDER_UNAVAILABLE";
+    providerAttempts.push({
+      provider,
+      status: res.status === "success" ? "low_quality" : "error",
+      resultsCount: res.data?.length ?? 0,
+      cacheHit: false,
+      errorCode: errCode,
+    });
     failedPrimary = failedPrimary ?? provider;
     errors.push({
       provider,
-      code:
-        res.status === "success"
-          ? "LOW_QUALITY_OR_EMPTY_RESULTS"
-          : res.errorCode ?? "PROVIDER_UNAVAILABLE",
+      code: errCode,
       message:
         res.status === "success"
-          ? `${provider} returned 0 usable non-landing results; falling back.`
+          ? `${provider}: ${quality.reason}`
           : res.errorMessage ?? `${provider} failed.`,
     });
+  }
+
+  if (bestPartial) {
+    return {
+      providerUsed: bestPartial.provider,
+      cacheHit: false,
+      items: bestPartial.items,
+      sourceUrls: bestPartial.sourceUrls,
+      errors,
+      providerAttempts,
+    };
   }
 
   return {
@@ -243,6 +403,7 @@ export async function executeRoutedSearch(params: {
     items: [],
     sourceUrls: [],
     errors,
+    providerAttempts,
   };
 }
 

@@ -12,7 +12,7 @@ import {
 import {
   validatePublicHttpUrlSyntax,
 } from "@/lib/security/ssrf";
-import { sanitizeExternalUrl } from "@/lib/utils/dedupe";
+import { canonicalizeOpportunityUrl, sanitizeExternalUrl } from "@/lib/utils/dedupe";
 import { buildOpportunityExtractionPrompt } from "@/prompts/opportunity-prompts";
 import {
   detectAllowedDegreeLevels,
@@ -48,6 +48,10 @@ export function rankSearchUrls(urls: string[]): string[] {
         (host.includes("google.com") && parsed.pathname.includes("/careers")) ||
         host.includes("boards.greenhouse.io") ||
         host.includes("jobs.lever.co") ||
+        host.includes("jobs.ashbyhq.com") ||
+        host.includes("jobs.smartrecruiters.com") ||
+        host.endsWith(".myworkdayjobs.com") ||
+        host.endsWith(".ocs.oraclecloud.com") ||
         host.startsWith("careers.") ||
         host.startsWith("jobs.")
       ) {
@@ -70,9 +74,17 @@ export function rankSearchUrls(urls: string[]): string[] {
       return 0;
     }
   };
-  return [...new Set(urls)]
-    .filter((u) => !isGenericLandingPageCandidate("", u))
-    .sort((a, b) => scoreUrl(b) - scoreUrl(a));
+
+  const dedupedByCanonical = new Map<string, string>();
+  for (const u of urls) {
+    if (isGenericLandingPageCandidate("", u)) continue;
+    const canon = canonicalizeOpportunityUrl(u) ?? u.toLowerCase();
+    if (!dedupedByCanonical.has(canon)) {
+      dedupedByCanonical.set(canon, u);
+    }
+  }
+
+  return [...dedupedByCanonical.values()].sort((a, b) => scoreUrl(b) - scoreUrl(a));
 }
 
 export interface TwoStageDiscoveryOutput {
@@ -92,9 +104,16 @@ export interface TwoStageDiscoveryOutput {
     searchProviderUsed: string | null;
     searchUrlsFound: number;
     executedQueries: string[];
+    externallyExecutedQueries?: string[];
     cachedQueries: string[];
     skippedQueries: string[];
     failedQueries: string[];
+    quotaBlockedQueries?: string[];
+    uniqueDetailLeads?: number;
+    extractionSuccessCount?: number;
+    extractionFailureCount?: number;
+    durationMs?: number;
+    limitingReason?: string | null;
   };
 }
 
@@ -419,9 +438,11 @@ List ONLY genuine opportunity titles and exact official website/application URLs
 
   // Stage 1B: Multi-provider search (Autonomous mode ONLY — never silently substitutes for failed My Sources)
   const executedQueries: string[] = [];
+  const externallyExecutedQueries: string[] = [];
   const cachedQueries: string[] = [];
   const skippedQueries: string[] = [];
   const failedQueries: string[] = [];
+  const quotaBlockedQueries: string[] = [];
 
   const routedSearch: Awaited<ReturnType<typeof executeRoutedSearch>> = {
     providerUsed: "cache",
@@ -432,14 +453,14 @@ List ONLY genuine opportunity titles and exact official website/application URLs
   };
 
   if (runAutonomous) {
-    const queryBudget = Math.min(3, Math.max(1, params.queries.length));
-    const seenSearchUrls = new Set<string>();
+    const queryBudget = Math.min(5, Math.max(1, params.queries.length));
+    const seenSearchCanonicals = new Set<string>();
     const allSearchErrors: typeof routedSearch.errors = [];
     let primaryProvider: typeof routedSearch.providerUsed = "cache";
 
     for (let qi = 0; qi < params.queries.length; qi += 1) {
       const q = params.queries[qi]!;
-      if (qi >= queryBudget || (qi > 0 && seenSearchUrls.size >= 8)) {
+      if (qi >= queryBudget || (qi > 0 && seenSearchCanonicals.size >= 15)) {
         skippedQueries.push(q);
         continue;
       }
@@ -449,26 +470,36 @@ List ONLY genuine opportunity titles and exact official website/application URLs
         query: q,
         intent: params.domain === "internship" ? "general" : params.domain === "hackathon" ? "targeted" : "semantic",
         module: searchModuleMap,
-        maxResults: Math.min(6, Math.max(4, params.maxResults)),
+        maxResults: Math.min(8, Math.max(5, params.maxResults)),
         freshnessDays: 45,
       });
       executedQueries.push(q);
-      if (qRes.cacheHit) cachedQueries.push(q);
-      if (qRes.items.length === 0 && qRes.errors.length > 0) failedQueries.push(q);
+      if (qRes.cacheHit) {
+        cachedQueries.push(q);
+      } else {
+        externallyExecutedQueries.push(q);
+      }
+      if (qRes.items.length === 0 && qRes.errors.length > 0) {
+        failedQueries.push(q);
+        if (qRes.errors.every((e) => e.code.includes("QUOTA") || e.code.includes("RATE_LIMITED"))) {
+          quotaBlockedQueries.push(q);
+        }
+      }
       allSearchErrors.push(...qRes.errors);
       if (primaryProvider === "cache" && qRes.providerUsed !== "cache") {
         primaryProvider = qRes.providerUsed;
       }
       for (const item of qRes.items) {
-        if (!seenSearchUrls.has(item.url)) {
-          seenSearchUrls.add(item.url);
+        const canon = canonicalizeOpportunityUrl(item.url) ?? item.url.toLowerCase();
+        if (!seenSearchCanonicals.has(canon)) {
+          seenSearchCanonicals.add(canon);
           routedSearch.items.push(item);
           routedSearch.sourceUrls.push(item.url);
         }
       }
     }
     routedSearch.providerUsed = primaryProvider;
-    routedSearch.cacheHit = cachedQueries.length > 0 && cachedQueries.length === executedQueries.length;
+    routedSearch.cacheHit = cachedQueries.length > 0 && externallyExecutedQueries.length === 0;
     routedSearch.errors = allSearchErrors;
   } else {
     skippedQueries.push(...params.queries);
@@ -534,9 +565,13 @@ List ONLY genuine opportunity titles and exact official website/application URLs
     retrievedSnippets = fallbackTexts.join("\n\n");
   }
 
-  // Fetch up to 6 ranked candidate official URLs using Cache -> HTTP+Cheerio -> Firecrawl ladder
+  // Fetch up to 10 ranked unique candidate official URLs with bounded per-page slices, retaining snippets for unextracted leads
   const pageContents: string[] = [];
-  for (const url of candidateUrls.slice(0, 6)) {
+  let extractionSuccessCount = 0;
+  let extractionFailureCount = 0;
+  const extractedUrlSet = new Set<string>();
+
+  for (const url of candidateUrls.slice(0, 10)) {
     try {
       const extPage = await executeRoutedPageExtraction({
         supabase: params.supabase,
@@ -545,20 +580,34 @@ List ONLY genuine opportunity titles and exact official website/application URLs
         moduleName: params.domain,
       });
       if (extPage.ok && extPage.data && extPage.data.contentText.length >= 80) {
+        extractionSuccessCount += 1;
+        extractedUrlSet.add(url);
         if (extPage.providerUsed === "cache") cacheHits += 1;
         providersTried.push(extPage.providerUsed);
         pageContents.push(
-          `Official URL: ${extPage.data.finalUrl}\nTitle: ${extPage.data.title ?? ""}\n${extPage.data.contentText.slice(0, 3000)}`
+          `Official URL: ${extPage.data.finalUrl}\nTitle: ${extPage.data.title ?? ""}\n${extPage.data.contentText.slice(0, 1800)}`
         );
+      } else {
+        extractionFailureCount += 1;
       }
     } catch {
-      // Ignore unreachable candidate page
+      extractionFailureCount += 1;
     }
   }
 
+  const unextractedSnippets = routedSearch.items
+    .filter((item) => !extractedUrlSet.has(item.url))
+    .map((item) => `Lead Title: ${item.title}\nURL: ${item.url}\nSnippet: ${item.snippet}`)
+    .join("\n---\n")
+    .slice(0, 4000);
+
   const stage2Content =
     pageContents.length > 0
-      ? wrapUntrustedSource("retrieved_official_pages", pageContents.join("\n\n---\n\n"), 12000)
+      ? wrapUntrustedSource(
+          "retrieved_official_pages",
+          [pageContents.join("\n\n---\n\n"), unextractedSnippets].filter(Boolean).join("\n\n=== ADDITIONAL SEARCH LEADS ===\n"),
+          16000
+        )
       : retrievedSnippets
       ? wrapUntrustedSource("grounded_search_notes", retrievedSnippets, 9000)
       : "";
@@ -613,9 +662,16 @@ List ONLY genuine opportunity titles and exact official website/application URLs
         searchProviderUsed: runAutonomous ? String(routedSearch.providerUsed) : null,
         searchUrlsFound: routedSearch.sourceUrls.length,
         executedQueries,
+        externallyExecutedQueries,
         cachedQueries,
         skippedQueries,
         failedQueries,
+        quotaBlockedQueries,
+        uniqueDetailLeads: candidateUrls.length,
+        extractionSuccessCount,
+        extractionFailureCount,
+        durationMs: Date.now() - startedAt,
+        limitingReason: diagNote,
       },
     };
   }
@@ -713,9 +769,16 @@ List ONLY genuine opportunity titles and exact official website/application URLs
       searchProviderUsed: runAutonomous ? String(routedSearch.providerUsed) : null,
       searchUrlsFound: routedSearch.sourceUrls.length,
       executedQueries,
+      externallyExecutedQueries,
       cachedQueries,
       skippedQueries,
       failedQueries,
+      quotaBlockedQueries,
+      uniqueDetailLeads: candidateUrls.length,
+      extractionSuccessCount,
+      extractionFailureCount,
+      durationMs: Date.now() - startedAt,
+      limitingReason: finalNote,
     },
   };
 }

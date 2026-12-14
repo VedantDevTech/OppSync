@@ -6,14 +6,29 @@ import type {
   ProviderName,
 } from "@/lib/intelligence/types";
 
+export interface SearchCacheKeyOptions {
+  includeDomains?: string[];
+  maxResults?: number;
+  freshnessDays?: number;
+}
+
 export function normalizeQueryKey(
   provider: string,
   operation: string,
-  query: string
+  query: string,
+  options?: SearchCacheKeyOptions
 ): { normalizedQuery: string; cacheKey: string } {
   const normalizedQuery = query.trim().toLowerCase().replace(/\s+/g, " ");
+  const normDomains = [...new Set((options?.includeDomains ?? []).map((d) => d.trim().toLowerCase()).filter(Boolean))].sort();
+  const optParts = [
+    normDomains.length > 0 ? `domains=${normDomains.join(",")}` : "",
+    typeof options?.maxResults === "number" ? `max=${options.maxResults}` : "",
+    typeof options?.freshnessDays === "number" ? `days=${options.freshnessDays}` : "",
+  ]
+    .filter(Boolean)
+    .join("|");
   const cacheKey = computeContentFingerprint(
-    `${provider}:${operation}:${normalizedQuery}`
+    `${provider}:${operation}:${normalizedQuery}${optParts ? `:${optParts}` : ""}`
   );
   return { normalizedQuery, cacheKey };
 }
@@ -24,6 +39,7 @@ export async function getCachedSearchResults(params: {
   provider: string;
   operation: string;
   query: string;
+  options?: SearchCacheKeyOptions;
 }): Promise<{
   hit: boolean;
   items: NormalizedSearchResultItem[];
@@ -33,7 +49,8 @@ export async function getCachedSearchResults(params: {
   const { cacheKey } = normalizeQueryKey(
     params.provider,
     params.operation,
-    params.query
+    params.query,
+    params.options
   );
   const { data } = await params.supabase
     .from("search_cache")
@@ -68,11 +85,13 @@ export async function saveSearchCache(params: {
   items: NormalizedSearchResultItem[];
   sourceUrls: string[];
   ttlHours?: number;
+  options?: SearchCacheKeyOptions;
 }): Promise<void> {
   const { normalizedQuery, cacheKey } = normalizeQueryKey(
     params.provider,
     params.operation,
-    params.query
+    params.query,
+    params.options
   );
   const ttlMs = Math.max(1, Math.min(24, params.ttlHours ?? 8)) * 3600_000;
 
