@@ -15,6 +15,7 @@ import * as exaProvider from "@/lib/intelligence/providers/exa";
 import * as serperProvider from "@/lib/intelligence/providers/serper";
 import * as quotaSvc from "@/lib/intelligence/quotas/universal-quota";
 import * as adapterSvc from "@/services/discovery/adapters.service";
+import * as routerSvc from "@/lib/intelligence/routing/router.service";
 import { evaluateEligibilityAgainstProfile } from "@/services/ai/personalization.service";
 import { filterExtractedCandidateByPreferences } from "@/services/discovery/relevance-filter";
 import { classifySourceUrlType } from "@/services/ai/verification.service";
@@ -548,5 +549,354 @@ describe("Repair 4 — Intent-Aware Search, Provider Routing & Cache", () => {
       ],
     });
     expect(filterExtractedCandidateByPreferences(rolls, benchCtx, "internship").accepted).toBe(false);
+  });
+});
+
+describe("Repair 4 Closure — Nexa Review Corrections", () => {
+  it("Nexa-R4-1: prioritizes followed-company query within budget, rejects single unrelated blog/duplicates, and merges partial results across providers", async () => {
+    // 1. Followed company must be in the top 5 queries so hybrid executes it
+    const queries = buildProfileSearchQueries({
+      profile: {
+        id: "u1", email: "u@e.com", full_name: "U", avatar_url: null,
+        country: "India", city: "Bengaluru", timezone: "Asia/Kolkata",
+        onboarding_completed: true, onboarding_step: 9,
+        created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+      },
+      career: null,
+      searchPrefs: {
+        preferred_roles: ["Software Engineering", "Data Analytics", "AI & Machine Learning"],
+        preferred_locations: ["Bengaluru"],
+        preferred_countries: ["India"],
+        allow_remote: true,
+      } as never,
+      followedCompanies: ["Teradata", "Honeywell"],
+    });
+    expect(queries.slice(0, 5).some((q) => /teradata/i.test(q))).toBe(true);
+
+    // 2. Single unrelated blog post must NOT pass quality check
+    const blogQuality = evaluateSearchResultQuality([
+      {
+        title: "My summer coding journey",
+        url: "https://medium.com/@someone/my-summer-coding-journey-1234",
+        snippet: "A personal blog post",
+        sourceDomain: "medium.com",
+        provider: "tavily",
+        publishedDate: null,
+        score: 0.7,
+      },
+    ]);
+    expect(blogQuality.sufficient).toBe(false);
+
+    // Duplicate-only results against seenCanonicalUrls must NOT pass novelty check
+    const dupQuality = evaluateSearchResultQuality(
+      [
+        {
+          title: "SDE Intern",
+          url: "https://www.amazon.jobs/en/jobs/10541345/sde-i-intern",
+          snippet: "Amazon intern",
+          sourceDomain: "amazon.jobs",
+          provider: "tavily",
+          publishedDate: null,
+          score: 0.9,
+        },
+      ],
+      {
+        seenCanonicalUrls: new Set(["amazon.jobs/jobs/10541345"]),
+      }
+    );
+    expect(dupQuality.sufficient).toBe(false);
+
+    // 3. Partial results across providers are merged instead of discarded
+    const sb = makeInMemoryCacheSupabase();
+    const availSpy = vi
+      .spyOn(quotaSvc, "checkProviderAvailabilityAndQuota")
+      .mockResolvedValue({ allowed: true, status: "healthy" } as never);
+    const telSpy = vi
+      .spyOn(quotaSvc, "recordMultiProviderTelemetry")
+      .mockResolvedValue(undefined as never);
+    const tavSpy = vi.spyOn(tavilyProvider, "searchWithTavily").mockResolvedValue({
+      provider: "tavily",
+      status: "success",
+      latencyMs: 20,
+      sourceUrls: ["https://internshala.com/internship/detail/sde-intern-1"],
+      data: [
+        {
+          title: "SDE Intern",
+          url: "https://internshala.com/internship/detail/sde-intern-1",
+          snippet: "Partial third-party lead",
+          sourceDomain: "internshala.com",
+          provider: "tavily",
+          publishedDate: null,
+          score: 0.6,
+        },
+      ],
+    } as never);
+    const exaSpy = vi.spyOn(exaProvider, "searchWithExa").mockResolvedValue({
+      provider: "exa",
+      status: "success",
+      latencyMs: 20,
+      sourceUrls: ["https://linkedin.com/jobs/view/987654"],
+      data: [
+        {
+          title: "Data Intern",
+          url: "https://linkedin.com/jobs/view/987654",
+          snippet: "Another partial lead",
+          sourceDomain: "linkedin.com",
+          provider: "exa",
+          publishedDate: null,
+          score: 0.6,
+        },
+      ],
+    } as never);
+    const serpSpy = vi.spyOn(serperProvider, "searchWithSerper").mockResolvedValue({
+      provider: "serper",
+      status: "success",
+      latencyMs: 10,
+      sourceUrls: [],
+      data: [],
+    } as never);
+
+    try {
+      const merged = await executeRoutedSearch({
+        supabase: sb as never,
+        userId: "u1",
+        query: "software intern india",
+        intent: "general",
+        module: "internship",
+      });
+      expect(merged.items.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      availSpy.mockRestore();
+      telSpy.mockRestore();
+      tavSpy.mockRestore();
+      exaSpy.mockRestore();
+      serpSpy.mockRestore();
+    }
+  });
+
+  it("Nexa-R4-2: resolves third-party lead to official detail URL, tracks unresolved leads, and extracts batched leads without 16k truncation", async () => {
+    const sb = makeInMemoryCacheSupabase();
+    const availSpy = vi
+      .spyOn(quotaSvc, "checkProviderAvailabilityAndQuota")
+      .mockResolvedValue({ allowed: true, status: "healthy" } as never);
+    const telSpy = vi
+      .spyOn(quotaSvc, "recordMultiProviderTelemetry")
+      .mockResolvedValue(undefined as never);
+
+    const searchSpy = vi.spyOn(routerSvc, "executeRoutedSearch").mockResolvedValue({
+      providerUsed: "tavily",
+      cacheHit: false,
+      sourceUrls: [
+        "https://internshala.com/internship/detail/teradata-lead",
+        "https://internshala.com/internship/detail/unresolved-lead",
+      ],
+      items: [
+        {
+          title: "Teradata Intern Lead",
+          url: "https://internshala.com/internship/detail/teradata-lead",
+          snippet: "Apply at https://careers.teradata.com/jobs/220667/cao-innovation-and-automation-intern",
+          sourceDomain: "internshala.com",
+          provider: "tavily",
+          publishedDate: null,
+          score: 0.8,
+        },
+        {
+          title: "Unresolved Third Party Lead",
+          url: "https://internshala.com/internship/detail/unresolved-lead",
+          snippet: "No official link here",
+          sourceDomain: "internshala.com",
+          provider: "tavily",
+          publishedDate: null,
+          score: 0.5,
+        },
+      ],
+      errors: [],
+      providerAttempts: [{ provider: "tavily", status: "success", resultsCount: 2, cacheHit: false }],
+    });
+
+    const extractSpy = vi.spyOn(routerSvc, "executeRoutedPageExtraction").mockImplementation(async (p) => {
+      if (p.url.includes("teradata-lead")) {
+        return {
+          ok: true,
+          providerUsed: "cheerio",
+          data: {
+            finalUrl: p.url,
+            title: "Teradata Lead",
+            contentText: "Official posting: https://careers.teradata.com/jobs/220667/cao-innovation-and-automation-intern " + "x".repeat(100),
+          },
+        } as never;
+      }
+      if (p.url.includes("careers.teradata.com")) {
+        return {
+          ok: true,
+          providerUsed: "cheerio",
+          data: {
+            finalUrl: p.url,
+            title: "CAO Innovation and Automation Intern",
+            contentText: "Teradata summer internship Pune Navi Mumbai Bachelor or Master student. " + "y".repeat(100),
+          },
+        } as never;
+      }
+      return {
+        ok: true,
+        providerUsed: "cheerio",
+        data: {
+          finalUrl: p.url,
+          title: "Unresolved Third Party Lead",
+          contentText: "Apply on this aggregator only; no official corporate link provided. " + "z".repeat(100),
+        },
+      } as never;
+    });
+
+    const aiSpy = vi.spyOn(routerSvc, "executeRoutedStructuredAi").mockResolvedValue({
+      status: "success",
+      provider: "groq",
+      modelId: "llama-3.3-70b-versatile",
+      data: {
+        opportunities: [
+          {
+            title: "CAO Innovation and Automation Intern",
+            organization: "Teradata",
+            category: "Internship",
+            subcategory: "Software Engineering",
+            shortDescription: "Summer intern Pune",
+            detailedBrief: {
+              overview: null, eligibilitySummary: null, requiredSkillsSummary: null,
+              benefitsSummary: null, importantDatesSummary: null, applicationProcessSummary: null,
+              importantInstructions: [], recommendedNextAction: null,
+            },
+            detailedDescription: null,
+            officialWebsite: "https://careers.teradata.com/jobs/220667/cao-innovation-and-automation-intern",
+            applicationUrl: "https://careers.teradata.com/jobs/220667/cao-innovation-and-automation-intern",
+            sourceUrls: ["https://careers.teradata.com/jobs/220667/cao-innovation-and-automation-intern"],
+            eligibility: {
+              education: [], degrees: ["Bachelor's or Master's"], graduationYears: [],
+              academicYears: [], eligibleBranches: [], academicScoreRequirement: null,
+              requiredSkills: [], preferredSkills: [], experience: null,
+              locationRestrictions: "Pune, India", workAuthorization: null, ageRequirement: null,
+              additionalRequirements: [],
+            },
+            importantDates: [],
+            location: "Pune, India",
+            participationMode: null,
+            stipend: null, salary: null, prize: null, registrationFee: null,
+            isFree: null, currency: null, travelSupport: null, accommodationSupport: null,
+            duration: "10-12 weeks", teamSize: null, rounds: [],
+            applicationInstructions: [], submissionRequirements: [], contactInfo: null,
+            tags: ["internship"], missingFields: [], warnings: [], aiRecommendations: [],
+          },
+        ],
+      },
+    } as never);
+
+    try {
+      const res = await executeTwoStageDiscovery({
+        supabase: sb as never,
+        userId: "u1",
+        domain: "internship",
+        searchModule: "internship",
+        queries: ["teradata intern pune"],
+        profileSummary: "B.Tech CS Pune",
+        availableCategories: ["Internship"],
+        maxResults: 10,
+        mode: "autonomous",
+      });
+      expect(res.diagnostics?.officialResolutionSuccessCount).toBeGreaterThanOrEqual(1);
+      expect(res.diagnostics?.officialResolutionFailureCount).toBeGreaterThanOrEqual(1);
+      expect(res.candidates.some((c) => c.officialWebsite?.includes("careers.teradata.com/jobs/220667"))).toBe(true);
+    } finally {
+      availSpy.mockRestore();
+      telSpy.mockRestore();
+      searchSpy.mockRestore();
+      extractSpy.mockRestore();
+      aiSpy.mockRestore();
+    }
+  });
+
+  it("Nexa-R4-3: does not count all-blocked queries as externallyExecutedQueries and applies includeDomains filtering on Serper", async () => {
+    const sb = makeInMemoryCacheSupabase();
+    const availSpy = vi
+      .spyOn(quotaSvc, "checkProviderAvailabilityAndQuota")
+      .mockResolvedValue({ allowed: false, status: "quota_exhausted", reason: "Daily limit reached" } as never);
+
+    try {
+      const blockedRes = await executeTwoStageDiscovery({
+        supabase: sb as never,
+        userId: "u1",
+        domain: "internship",
+        searchModule: "internship",
+        queries: ["software intern india"],
+        profileSummary: "B.Tech CS",
+        availableCategories: ["Internship"],
+        maxResults: 5,
+        mode: "autonomous",
+      });
+      expect(blockedRes.diagnostics?.externallyExecutedQueries).toEqual([]);
+      expect(blockedRes.diagnostics?.quotaBlockedQueries).toEqual(["software intern india"]);
+    } finally {
+      availSpy.mockRestore();
+    }
+
+    // Serper result-side includeDomains enforcement
+    const availOk = vi
+      .spyOn(quotaSvc, "checkProviderAvailabilityAndQuota")
+      .mockImplementation(async (p) =>
+        p.provider === "serper"
+          ? ({ allowed: true, status: "healthy" } as never)
+          : ({ allowed: false, status: "disabled", reason: "disabled" } as never)
+      );
+    const telSpy = vi
+      .spyOn(quotaSvc, "recordMultiProviderTelemetry")
+      .mockResolvedValue(undefined as never);
+    const serpSpy = vi.spyOn(serperProvider, "searchWithSerper").mockResolvedValue({
+      provider: "serper",
+      status: "success",
+      latencyMs: 25,
+      sourceUrls: [
+        "https://unrelated.com/jobs/1",
+        "https://careers.teradata.com/jobs/220667/cao-innovation-and-automation-intern",
+      ],
+      data: [
+        {
+          title: "Unrelated Job",
+          url: "https://unrelated.com/jobs/1",
+          snippet: "Other domain",
+          sourceDomain: "unrelated.com",
+          provider: "serper",
+          publishedDate: null,
+          score: 0.7,
+        },
+        {
+          title: "CAO Innovation and Automation Intern",
+          url: "https://careers.teradata.com/jobs/220667/cao-innovation-and-automation-intern",
+          snippet: "Teradata Pune",
+          sourceDomain: "careers.teradata.com",
+          provider: "serper",
+          publishedDate: null,
+          score: 0.9,
+        },
+      ],
+    } as never);
+
+    try {
+      const serpRes = await executeRoutedSearch({
+        supabase: sb as never,
+        userId: "u1",
+        query: "automation intern",
+        intent: "targeted",
+        module: "internship",
+        includeDomains: ["careers.teradata.com"],
+      });
+      expect(serpSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: expect.stringContaining("site:careers.teradata.com"),
+        })
+      );
+      expect(serpRes.items.every((i) => i.url.includes("careers.teradata.com"))).toBe(true);
+    } finally {
+      availOk.mockRestore();
+      telSpy.mockRestore();
+      serpSpy.mockRestore();
+    }
   });
 });

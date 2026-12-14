@@ -65,27 +65,47 @@ export function buildProfileSearchQueries(params: {
 
   const queries: string[] = [];
 
-  // 1. Distinct role-family queries (never forcing graduation year as a mandatory search keyword)
-  for (const role of roles.slice(0, 3)) {
-    const q = [role, "intern", locPhrase, "careers"].filter(Boolean).join(" ");
-    queries.push(q);
+  // 1. Primary role-family query + primary location (never forcing graduation year)
+  if (roles[0]) {
+    queries.push([roles[0], "intern", locPhrase, "careers"].filter(Boolean).join(" "));
   }
 
-  // 2. Targeted ATS & official corporate career portal query
+  // 2. Interleave explicit followed-company query in top 5 budget so it always runs
+  if (params.followedCompanies.length > 0) {
+    queries.push(
+      `${params.followedCompanies[0]} ${roles[0] ?? ""} intern ${primaryLoc} official careers`
+        .replace(/\s+/g, " ")
+        .trim()
+    );
+  }
+
+  // 3. Secondary distinct role family
+  if (roles[1]) {
+    queries.push([roles[1], "intern", locPhrase, "careers"].filter(Boolean).join(" "));
+  }
+
+  // 4. Targeted ATS & official corporate career portal query
   queries.push(
     `${roles[0] ?? "Software Engineering"} intern ${primaryLoc} (site:jobs.lever.co OR site:boards.greenhouse.io OR site:myworkdayjobs.com OR site:amazon.jobs)`.trim()
   );
 
-  // 3. Skills-focused query
-  if (topSkills.length > 0) {
+  // 5. Second followed company, skills, or third role
+  if (params.followedCompanies.length > 1) {
+    queries.push(
+      `${params.followedCompanies[1]} intern ${primaryLoc} official careers`.trim()
+    );
+  } else if (topSkills.length > 0) {
     queries.push(
       `${topSkills.join(" ")} internship ${primaryLoc || "remote"} official apply`.trim()
     );
+  } else if (roles[2]) {
+    queries.push([roles[2], "intern", locPhrase, "careers"].filter(Boolean).join(" "));
   }
 
-  // 4. Followed companies (split cleanly, never one oversized OR query)
-  for (const company of params.followedCompanies.slice(0, 2)) {
-    queries.push(`${company} intern ${primaryLoc} official careers`.trim());
+  if (topSkills.length > 0 && queries.length < 6) {
+    queries.push(
+      `${topSkills.join(" ")} internship ${primaryLoc || "remote"} official apply`.trim()
+    );
   }
 
   return [...new Set(queries)].slice(0, 6);

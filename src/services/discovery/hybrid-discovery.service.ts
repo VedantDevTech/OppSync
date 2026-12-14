@@ -18,6 +18,7 @@ import {
   detectAllowedDegreeLevels,
   extractExplicitGraduationYears,
 } from "@/services/ai/personalization.service";
+import { classifySourceUrlType } from "@/services/ai/verification.service";
 import { probeCareerSourceWithAdapter } from "@/services/discovery/adapters.service";
 import {
   filterExtractedCandidateByPreferences,
@@ -110,8 +111,11 @@ export interface TwoStageDiscoveryOutput {
     failedQueries: string[];
     quotaBlockedQueries?: string[];
     uniqueDetailLeads?: number;
+    officialResolutionSuccessCount?: number;
+    officialResolutionFailureCount?: number;
     extractionSuccessCount?: number;
     extractionFailureCount?: number;
+    deferredLeads?: Array<{ url: string; reason: string }>;
     durationMs?: number;
     limitingReason?: string | null;
   };
@@ -472,16 +476,29 @@ List ONLY genuine opportunity titles and exact official website/application URLs
         module: searchModuleMap,
         maxResults: Math.min(8, Math.max(5, params.maxResults)),
         freshnessDays: 45,
+        seenCanonicalUrls: seenSearchCanonicals,
       });
       executedQueries.push(q);
+      const attempts = qRes.providerAttempts ?? [];
+      const anyNonBlockedNonCache = attempts.some(
+        (a) => a.status !== "blocked" && a.status !== "cache_hit"
+      );
+      const allBlocked =
+        attempts.length > 0 && attempts.every((a) => a.status === "blocked");
+
       if (qRes.cacheHit) {
         cachedQueries.push(q);
-      } else {
+      } else if (allBlocked) {
+        quotaBlockedQueries.push(q);
+      } else if (anyNonBlockedNonCache || attempts.length === 0) {
         externallyExecutedQueries.push(q);
       }
       if (qRes.items.length === 0 && qRes.errors.length > 0) {
         failedQueries.push(q);
-        if (qRes.errors.every((e) => e.code.includes("QUOTA") || e.code.includes("RATE_LIMITED"))) {
+        if (
+          !allBlocked &&
+          qRes.errors.every((e) => e.code.includes("QUOTA") || e.code.includes("RATE_LIMITED"))
+        ) {
           quotaBlockedQueries.push(q);
         }
       }
@@ -565,11 +582,40 @@ List ONLY genuine opportunity titles and exact official website/application URLs
     retrievedSnippets = fallbackTexts.join("\n\n");
   }
 
-  // Fetch up to 10 ranked unique candidate official URLs with bounded per-page slices, retaining snippets for unextracted leads
-  const pageContents: string[] = [];
+  // Fetch up to 10 ranked unique candidate URLs, resolve third-party leads to official URLs where possible, and batch extraction
+  const pageBlocks: string[] = [];
   let extractionSuccessCount = 0;
   let extractionFailureCount = 0;
+  let officialResolutionSuccessCount = 0;
+  let officialResolutionFailureCount = 0;
+  const deferredLeads: Array<{ url: string; reason: string }> = [];
   const extractedUrlSet = new Set<string>();
+  let resolutionAttempts = 0;
+
+  const isOfficialCandidateUrl = (u: string): boolean => {
+    try {
+      const h = new URL(u).hostname.toLowerCase().replace(/^www\./, "");
+      const p = new URL(u).pathname.toLowerCase();
+      return (
+        h === "amazon.jobs" ||
+        h.startsWith("careers.") ||
+        h.startsWith("jobs.") ||
+        (h === "google.com" && p.includes("/careers")) ||
+        h.endsWith(".myworkdayjobs.com") ||
+        h.endsWith(".ocs.oraclecloud.com") ||
+        h === "boards.greenhouse.io" ||
+        h === "jobs.lever.co" ||
+        h === "jobs.ashbyhq.com" ||
+        h === "jobs.smartrecruiters.com"
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  for (const url of candidateUrls.slice(10)) {
+    deferredLeads.push({ url, reason: "Deferred by per-run 10-URL extraction budget." });
+  }
 
   for (const url of candidateUrls.slice(0, 10)) {
     try {
@@ -584,28 +630,77 @@ List ONLY genuine opportunity titles and exact official website/application URLs
         extractedUrlSet.add(url);
         if (extPage.providerUsed === "cache") cacheHits += 1;
         providersTried.push(extPage.providerUsed);
-        pageContents.push(
-          `Official URL: ${extPage.data.finalUrl}\nTitle: ${extPage.data.title ?? ""}\n${extPage.data.contentText.slice(0, 1800)}`
+
+        let effectiveUrl = extPage.data.finalUrl;
+        let effectiveTitle = extPage.data.title ?? "";
+        let effectiveText = extPage.data.contentText;
+        let provenance = isOfficialCandidateUrl(effectiveUrl)
+          ? "official_or_ats_direct"
+          : "third_party_lead";
+
+        // Bounded official-detail resolution for non-official/third-party leads
+        if (!isOfficialCandidateUrl(effectiveUrl) && resolutionAttempts < 3) {
+          const matchingSnippet =
+            routedSearch.items.find((it) => it.url === url)?.snippet ?? "";
+          const outboundUrls = extractUrlsFromPlainText(
+            `${matchingSnippet} ${effectiveText}`
+          ).filter((candUrl) => candUrl !== effectiveUrl && isOfficialCandidateUrl(candUrl));
+
+          if (outboundUrls[0]) {
+            resolutionAttempts += 1;
+            try {
+              validatePublicHttpUrlSyntax(outboundUrls[0]);
+              const resolvedPage = await executeRoutedPageExtraction({
+                supabase: params.supabase,
+                userId: params.userId,
+                url: outboundUrls[0],
+                moduleName: params.domain,
+              });
+              if (resolvedPage.ok && resolvedPage.data && resolvedPage.data.contentText.length >= 80) {
+                officialResolutionSuccessCount += 1;
+                effectiveUrl = resolvedPage.data.finalUrl;
+                effectiveTitle = resolvedPage.data.title ?? effectiveTitle;
+                effectiveText = resolvedPage.data.contentText;
+                provenance = "resolved_from_third_party";
+              } else {
+                officialResolutionFailureCount += 1;
+                provenance = "unresolved_third_party";
+              }
+            } catch {
+              officialResolutionFailureCount += 1;
+              provenance = "unresolved_third_party";
+            }
+          } else {
+            officialResolutionFailureCount += 1;
+            provenance = "unresolved_third_party";
+          }
+        }
+
+        const sourceTrust = classifySourceUrlType(effectiveUrl, null);
+        pageBlocks.push(
+          `Source URL: ${effectiveUrl}\nSource Classification: ${sourceTrust}\nLead Provenance: ${provenance}\nTitle: ${effectiveTitle}\n${effectiveText.slice(0, 1500)}`
         );
       } else {
         extractionFailureCount += 1;
+        deferredLeads.push({ url, reason: "Page extraction returned insufficient content." });
       }
     } catch {
       extractionFailureCount += 1;
+      deferredLeads.push({ url, reason: "Page extraction failed." });
     }
   }
 
   const unextractedSnippets = routedSearch.items
     .filter((item) => !extractedUrlSet.has(item.url))
-    .map((item) => `Lead Title: ${item.title}\nURL: ${item.url}\nSnippet: ${item.snippet}`)
+    .map((item) => `Lead Title: ${item.title}\nSource URL: ${item.url}\nLead Provenance: unextracted_snippet\nSnippet: ${item.snippet}`)
     .join("\n---\n")
-    .slice(0, 4000);
+    .slice(0, 3500);
 
   const stage2Content =
-    pageContents.length > 0
+    pageBlocks.length > 0
       ? wrapUntrustedSource(
-          "retrieved_official_pages",
-          [pageContents.join("\n\n---\n\n"), unextractedSnippets].filter(Boolean).join("\n\n=== ADDITIONAL SEARCH LEADS ===\n"),
+          "retrieved_source_pages",
+          [pageBlocks.join("\n\n---\n\n"), unextractedSnippets].filter(Boolean).join("\n\n=== ADDITIONAL SEARCH LEADS ===\n"),
           16000
         )
       : retrievedSnippets
@@ -613,7 +708,12 @@ List ONLY genuine opportunity titles and exact official website/application URLs
       : "";
 
   if (!stage2Content || stage2Content.trim().length < 40) {
-    if (directCandidates.length === 0 && routedSearch.errors.length > 0 && sourcesChecked === sourcesFailed) {
+    if (
+      directCandidates.length === 0 &&
+      routedSearch.errors.length > 0 &&
+      sourcesChecked > 0 &&
+      sourcesChecked === sourcesFailed
+    ) {
       throw new AiError(
         "AI_TEMPORARY_UNAVAILABLE",
         `Discovery failed: ${routedSearch.errors.map((e) => `${e.provider} (${e.code})`).join(", ")}.`,
@@ -626,7 +726,9 @@ List ONLY genuine opportunity titles and exact official website/application URLs
       .filter(Boolean);
     const diagNote =
       directCandidates.length === 0 && !limitationNote
-        ? skippedDuplicates > 0
+        ? quotaBlockedQueries.length > 0
+          ? `${quotaBlockedQueries.length} query/queries blocked by provider quota or disabled status.`
+          : skippedDuplicates > 0
           ? `All ${skippedDuplicates} retrieved listing(s) were already in your workspace (duplicates skipped).`
           : filteredOutByPreferences > 0
           ? `${filteredOutByPreferences} listing(s) were filtered out by location, role, or deadline rules.`
@@ -638,7 +740,7 @@ List ONLY genuine opportunity titles and exact official website/application URLs
       user_id: params.userId,
       domain_type: params.domain,
       provider_sequence: [...new Set(providersTried)],
-      queries_executed: params.queries,
+      queries_executed: externallyExecutedQueries,
       candidates_found: directCandidates.length,
       cache_hits: cacheHits,
       duration_ms: Date.now() - startedAt,
@@ -668,47 +770,72 @@ List ONLY genuine opportunity titles and exact official website/application URLs
         failedQueries,
         quotaBlockedQueries,
         uniqueDetailLeads: candidateUrls.length,
+        officialResolutionSuccessCount,
+        officialResolutionFailureCount,
         extractionSuccessCount,
         extractionFailureCount,
+        deferredLeads: deferredLeads.slice(0, 10),
         durationMs: Date.now() - startedAt,
         limitingReason: diagNote,
       },
     };
   }
 
-  // Stage 2: Routed structured extraction ONCE (Groq primary -> Gemini fallback; no duplicate second Gemini call)
-  let aiCandidates: ExtractedOpportunityCandidate[] = [];
-  const extractionPrompt = buildOpportunityExtractionPrompt({
-    sourceLabel: `stage2_${params.domain}_analysis`,
-    content: stage2Content,
-    sourceUrl: candidateUrls[0] ?? null,
-    availableCategories: params.availableCategories,
-  });
-
-  const routedAi = await executeRoutedStructuredAi({
-    supabase: params.supabase,
-    userId: params.userId,
-    feature: `stage2_${params.domain}_analysis`,
-    operation: "structured_ai",
-    moduleName: params.domain,
-    prompt: extractionPrompt,
-    schema: multiOpportunityExtractionSchema,
-    complexity: "routine",
-  });
-
-  if (routedAi.status === "success" && routedAi.data) {
-    analysisModelUsed = `${routedAi.provider}:${routedAi.modelId ?? "default"}`;
-    providersTried.push(routedAi.provider);
-    aiCandidates = routedAi.data.opportunities;
-  } else if (directCandidates.length > 0) {
-    limitationNote = `Direct official sources returned ${directCandidates.length} listings; AI enrichment skipped (${routedAi.errorMessage ?? "AI provider temporarily unavailable"}).`;
+  // Stage 2: Batched structured extraction (4 pages per batch so later leads are never silently truncated)
+  const aiCandidates: ExtractedOpportunityCandidate[] = [];
+  const batches: string[] = [];
+  if (pageBlocks.length > 0) {
+    for (let b = 0; b < pageBlocks.length; b += 4) {
+      const slice = pageBlocks.slice(b, b + 4);
+      if (b + 4 >= pageBlocks.length && unextractedSnippets) {
+        slice.push(unextractedSnippets);
+      }
+      batches.push(
+        wrapUntrustedSource("retrieved_source_pages", slice.join("\n\n---\n\n"), 9500)
+      );
+    }
   } else {
+    batches.push(stage2Content);
+  }
+
+  let lastAiError: { errorMessage?: string | null; httpStatus?: number | null; retryable: boolean } | null = null;
+  for (const batchContent of batches.slice(0, 3)) {
+    const extractionPrompt = buildOpportunityExtractionPrompt({
+      sourceLabel: `stage2_${params.domain}_analysis`,
+      content: batchContent,
+      sourceUrl: candidateUrls[0] ?? null,
+      availableCategories: params.availableCategories,
+    });
+
+    const routedAi = await executeRoutedStructuredAi({
+      supabase: params.supabase,
+      userId: params.userId,
+      feature: `stage2_${params.domain}_analysis`,
+      operation: "structured_ai",
+      moduleName: params.domain,
+      prompt: extractionPrompt,
+      schema: multiOpportunityExtractionSchema,
+      complexity: "routine",
+    });
+
+    if (routedAi.status === "success" && routedAi.data) {
+      analysisModelUsed = `${routedAi.provider}:${routedAi.modelId ?? "default"}`;
+      providersTried.push(routedAi.provider);
+      aiCandidates.push(...routedAi.data.opportunities);
+    } else {
+      lastAiError = routedAi;
+    }
+  }
+
+  if (aiCandidates.length === 0 && lastAiError && directCandidates.length === 0) {
     throw new AiError(
       "AI_TEMPORARY_UNAVAILABLE",
-      routedAi.errorMessage ?? "Structured AI extraction failed across configured providers.",
-      routedAi.httpStatus && routedAi.httpStatus >= 400 ? routedAi.httpStatus : 503,
-      routedAi.retryable
+      lastAiError.errorMessage ?? "Structured AI extraction failed across configured providers.",
+      lastAiError.httpStatus && lastAiError.httpStatus >= 400 ? lastAiError.httpStatus : 503,
+      lastAiError.retryable
     );
+  } else if (aiCandidates.length === 0 && lastAiError && directCandidates.length > 0) {
+    limitationNote = `Direct official sources returned ${directCandidates.length} listings; AI enrichment skipped (${lastAiError.errorMessage ?? "AI provider temporarily unavailable"}).`;
   }
 
   const mergedCandidates: ExtractedOpportunityCandidate[] = [];
@@ -775,8 +902,11 @@ List ONLY genuine opportunity titles and exact official website/application URLs
       failedQueries,
       quotaBlockedQueries,
       uniqueDetailLeads: candidateUrls.length,
+      officialResolutionSuccessCount,
+      officialResolutionFailureCount,
       extractionSuccessCount,
       extractionFailureCount,
+      deferredLeads: deferredLeads.slice(0, 10),
       durationMs: Date.now() - startedAt,
       limitingReason: finalNote,
     },

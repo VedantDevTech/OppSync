@@ -87,7 +87,41 @@ const AGGREGATOR_DIRECTORY_HOSTS = new Set([
   "linkedin.com",
 ]);
 
-export function evaluateSearchResultQuality(items: NormalizedSearchResultItem[]): {
+const BLOG_OR_CONTENT_HOSTS = new Set([
+  "medium.com",
+  "dev.to",
+  "towardsdatascience.com",
+  "geeksforgeeks.org",
+  "reddit.com",
+  "quora.com",
+  "youtube.com",
+  "youtu.be",
+  "substack.com",
+  "wordpress.com",
+  "blogspot.com",
+  "hashnode.dev",
+]);
+
+function isOfficialOrAtsHost(host: string, path: string): boolean {
+  return (
+    host === "amazon.jobs" ||
+    host.endsWith(".amazon.jobs") ||
+    host.startsWith("careers.") ||
+    host.startsWith("jobs.") ||
+    (host === "google.com" && path.includes("/careers")) ||
+    host.endsWith(".myworkdayjobs.com") ||
+    host.endsWith(".ocs.oraclecloud.com") ||
+    host === "boards.greenhouse.io" ||
+    host === "jobs.lever.co" ||
+    host === "jobs.ashbyhq.com" ||
+    host === "jobs.smartrecruiters.com"
+  );
+}
+
+export function evaluateSearchResultQuality(
+  items: NormalizedSearchResultItem[],
+  options?: { query?: string; seenCanonicalUrls?: Set<string> }
+): {
   sufficient: boolean;
   uniqueUsableCount: number;
   officialOrAtsCount: number;
@@ -102,9 +136,16 @@ export function evaluateSearchResultQuality(items: NormalizedSearchResultItem[])
     };
   }
 
-  const seenCanonical = new Set<string>();
+  const queryTokens = (options?.query ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((t) => t.length >= 3 && !["intern", "internship", "careers", "official", "apply"].includes(t));
+
+  const seenCanonical = new Set<string>(options?.seenCanonicalUrls ?? []);
   let uniqueUsableCount = 0;
   let officialOrAtsCount = 0;
+  let plausibleDetailCount = 0;
 
   for (const item of items) {
     if (isGenericLandingPageCandidate(item.title, item.url)) continue;
@@ -117,39 +158,40 @@ export function evaluateSearchResultQuality(items: NormalizedSearchResultItem[])
       const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
       const path = parsed.pathname.toLowerCase();
 
+      if (BLOG_OR_CONTENT_HOSTS.has(host)) continue;
+
       const isAggregatorDir =
         AGGREGATOR_DIRECTORY_HOSTS.has(host) &&
         !/\/(job|jobs\/view|internship\/detail)\//i.test(path);
       if (isAggregatorDir) continue;
 
+      const isOfficial = isOfficialOrAtsHost(host, path);
+      const textLower = `${item.title} ${item.snippet}`.toLowerCase();
+      const isQueryRelevant =
+        isOfficial ||
+        queryTokens.length === 0 ||
+        queryTokens.some((tok) => textLower.includes(tok));
+      if (!isQueryRelevant) continue;
+
       uniqueUsableCount += 1;
-      if (
-        host.includes("amazon.jobs") ||
-        host.includes("careers.") ||
-        host.includes("jobs.") ||
-        host.endsWith(".myworkdayjobs.com") ||
-        host.endsWith(".ocs.oraclecloud.com") ||
-        host === "boards.greenhouse.io" ||
-        host === "jobs.lever.co" ||
-        host === "jobs.ashbyhq.com" ||
-        host === "jobs.smartrecruiters.com" ||
-        !AGGREGATOR_DIRECTORY_HOSTS.has(host)
-      ) {
+      if (isOfficial) {
         officialOrAtsCount += 1;
+      } else if (!AGGREGATOR_DIRECTORY_HOSTS.has(host)) {
+        plausibleDetailCount += 1;
       }
     } catch {
       // Ignore malformed URL
     }
   }
 
-  const sufficient = officialOrAtsCount >= 1 || uniqueUsableCount >= 2;
+  const sufficient = officialOrAtsCount >= 1 || plausibleDetailCount >= 2;
   return {
     sufficient,
     uniqueUsableCount,
     officialOrAtsCount,
     reason: sufficient
-      ? `Found ${uniqueUsableCount} unique usable result(s) (${officialOrAtsCount} direct/official).`
-      : "Only generic landing pages, duplicates, or low-signal aggregator directories were returned.",
+      ? `Found ${uniqueUsableCount} novel relevant result(s) (${officialOrAtsCount} official/ATS, ${plausibleDetailCount} plausible detail).`
+      : "Only generic landing pages, duplicates, unrelated blogs, or low-signal aggregator directories were returned.",
   };
 }
 
@@ -167,6 +209,7 @@ export async function executeRoutedSearch(params: {
   maxResults?: number;
   bypassCache?: boolean;
   freshnessDays?: number;
+  seenCanonicalUrls?: Set<string>;
 }): Promise<{
   providerUsed: ProviderName | "cache";
   cacheHit: boolean;
@@ -179,6 +222,7 @@ export async function executeRoutedSearch(params: {
     resultsCount: number;
     cacheHit: boolean;
     errorCode?: string;
+    unsupportedOptions?: string[];
   }>;
 }> {
   const operation: OperationType =
@@ -243,13 +287,11 @@ export async function executeRoutedSearch(params: {
     resultsCount: number;
     cacheHit: boolean;
     errorCode?: string;
+    unsupportedOptions?: string[];
   }> = [];
   let failedPrimary: ProviderName | null = null;
-  let bestPartial: {
-    provider: ProviderName;
-    items: NormalizedSearchResultItem[];
-    sourceUrls: string[];
-  } | null = null;
+  const mergedPartialMap = new Map<string, NormalizedSearchResultItem>();
+  let firstPartialProvider: ProviderName | null = null;
 
   for (let i = 0; i < order.length; i += 1) {
     const provider = order[i]!;
@@ -280,6 +322,7 @@ export async function executeRoutedSearch(params: {
     }
 
     let res: NormalizedProviderResponse<NormalizedSearchResultItem[]>;
+    let unsupportedOptions: string[] | undefined;
     if (provider === "tavily") {
       res = await searchWithTavily({
         query: params.query,
@@ -295,11 +338,48 @@ export async function executeRoutedSearch(params: {
         numResults: params.maxResults ?? 5,
         includeDomains: params.includeDomains,
       });
+      if (params.freshnessDays) unsupportedOptions = ["freshnessDays_server_filter"];
     } else {
+      const domainClause =
+        params.includeDomains && params.includeDomains.length > 0
+          ? ` (${params.includeDomains.map((d) => `site:${d}`).join(" OR ")})`
+          : "";
       res = await searchWithSerper({
-        query: params.query,
+        query: `${params.query}${domainClause}`,
         num: params.maxResults ?? 6,
       });
+      if (params.freshnessDays) unsupportedOptions = ["freshnessDays_server_filter"];
+      // Enforce result-side includeDomains & publishedDate freshness filtering for Serper
+      if (res.status === "success" && res.data) {
+        const cutoffMs =
+          params.freshnessDays && params.freshnessDays > 0
+            ? Date.now() - params.freshnessDays * 86_400_000
+            : null;
+        const filtered = res.data.filter((item) => {
+          if (params.includeDomains && params.includeDomains.length > 0) {
+            try {
+              const h = new URL(item.url).hostname.toLowerCase().replace(/^www\./, "");
+              const okDom = params.includeDomains.some((d) => {
+                const nd = d.toLowerCase().replace(/^www\./, "");
+                return h === nd || h.endsWith(`.${nd}`);
+              });
+              if (!okDom) return false;
+            } catch {
+              return false;
+            }
+          }
+          if (cutoffMs && item.publishedDate) {
+            const pMs = Date.parse(item.publishedDate);
+            if (!Number.isNaN(pMs) && pMs < cutoffMs) return false;
+          }
+          return true;
+        });
+        res = {
+          ...res,
+          data: filtered,
+          sourceUrls: filtered.map((f) => f.url),
+        };
+      }
     }
 
     await recordMultiProviderTelemetry({
@@ -313,15 +393,25 @@ export async function executeRoutedSearch(params: {
 
     const quality =
       res.status === "success" && res.data
-        ? evaluateSearchResultQuality(res.data)
+        ? evaluateSearchResultQuality(res.data, {
+            query: params.query,
+            seenCanonicalUrls: params.seenCanonicalUrls,
+          })
         : { sufficient: false, uniqueUsableCount: 0, officialOrAtsCount: 0, reason: "" };
 
     if (res.status === "success" && res.data && quality.sufficient) {
+      for (const item of res.data) {
+        const canon = canonicalizeOpportunityUrl(item.url) ?? item.url.toLowerCase();
+        if (!mergedPartialMap.has(canon)) mergedPartialMap.set(canon, item);
+      }
+      const combinedItems = [...mergedPartialMap.values()];
+      const combinedUrls = combinedItems.map((it) => it.url);
       providerAttempts.push({
         provider,
         status: "success",
         resultsCount: res.data.length,
         cacheHit: false,
+        unsupportedOptions,
       });
       await logRoutingDecision({
         supabase: params.supabase,
@@ -344,8 +434,8 @@ export async function executeRoutedSearch(params: {
         operation,
         query: params.query,
         moduleName: params.module,
-        items: res.data,
-        sourceUrls: res.sourceUrls,
+        items: combinedItems,
+        sourceUrls: combinedUrls,
         ttlHours: 8,
         options: cacheOptions,
       });
@@ -353,15 +443,19 @@ export async function executeRoutedSearch(params: {
       return {
         providerUsed: provider,
         cacheHit: false,
-        items: res.data,
-        sourceUrls: res.sourceUrls,
+        items: combinedItems,
+        sourceUrls: combinedUrls,
         errors,
         providerAttempts,
       };
     }
 
-    if (res.status === "success" && res.data && res.data.length > 0 && !bestPartial) {
-      bestPartial = { provider, items: res.data, sourceUrls: res.sourceUrls };
+    if (res.status === "success" && res.data && res.data.length > 0) {
+      if (!firstPartialProvider) firstPartialProvider = provider;
+      for (const item of res.data) {
+        const canon = canonicalizeOpportunityUrl(item.url) ?? item.url.toLowerCase();
+        if (!mergedPartialMap.has(canon)) mergedPartialMap.set(canon, item);
+      }
     }
 
     const errCode =
@@ -374,6 +468,7 @@ export async function executeRoutedSearch(params: {
       resultsCount: res.data?.length ?? 0,
       cacheHit: false,
       errorCode: errCode,
+      unsupportedOptions,
     });
     failedPrimary = failedPrimary ?? provider;
     errors.push({
@@ -386,12 +481,13 @@ export async function executeRoutedSearch(params: {
     });
   }
 
-  if (bestPartial) {
+  if (mergedPartialMap.size > 0 && firstPartialProvider) {
+    const partialItems = [...mergedPartialMap.values()];
     return {
-      providerUsed: bestPartial.provider,
+      providerUsed: firstPartialProvider,
       cacheHit: false,
-      items: bestPartial.items,
-      sourceUrls: bestPartial.sourceUrls,
+      items: partialItems,
+      sourceUrls: partialItems.map((it) => it.url),
       errors,
       providerAttempts,
     };
