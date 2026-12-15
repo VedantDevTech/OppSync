@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { DEFAULT_DASHBOARD_WIDGET_ORDER } from "@/lib/constants/opportunities";
 import { analyzeDeadline } from "@/lib/utils/deadlines";
 import { listSmartImportJobs } from "@/services/ai/smart-import.service";
+import { computeDiscoveryResultCounts } from "@/services/discovery/unified-pipeline.service";
 import { listCalendarBundle } from "@/services/calendar.service";
 import { ensureUserCategories } from "@/services/category-tag.service";
 import { listRemindersBundle } from "@/services/reminder.service";
@@ -485,9 +486,7 @@ export async function getDashboardBundle(
           r.change_classification === "newly_discovered" ||
           r.change_classification === "newly_posted"
       ).length,
-      eligibleCount: (discResultsRes?.data ?? []).filter(
-        (r) => r.eligibility_status === "eligible"
-      ).length,
+      eligibleCount: computeDiscoveryResultCounts(discResultsRes?.data ?? []).confirmedEligibleOpen,
       activeSources: (discSourcesRes?.data ?? []).filter(
         (s) => s.status !== "paused"
       ).length,
@@ -501,12 +500,8 @@ export async function getDashboardBundle(
       latestReportDate: discReportRes?.data?.report_date ?? null,
     },
     hackathonOverview: {
-      verifiedOpen: (hackResultsRes?.data ?? []).filter(
-        (r) => r.publication_gate === "verified_open"
-      ).length,
-      eligibleCount: (hackResultsRes?.data ?? []).filter(
-        (r) => r.eligibility_status === "eligible"
-      ).length,
+      verifiedOpen: computeDiscoveryResultCounts(hackResultsRes?.data ?? []).verifiedOpen,
+      eligibleCount: computeDiscoveryResultCounts(hackResultsRes?.data ?? []).confirmedEligibleOpen,
       nearbyCount: (hackResultsRes?.data ?? []).filter(
         (r) => r.work_mode === "offline" || r.work_mode === "hybrid"
       ).length,
@@ -523,9 +518,7 @@ export async function getDashboardBundle(
       latestReportDate: hackReportRes?.data?.report_date ?? null,
     },
     eventOverview: {
-      verifiedOpen: (evResultsRes?.data ?? []).filter(
-        (r) => r.publication_gate === "verified_open"
-      ).length,
+      verifiedOpen: computeDiscoveryResultCounts(evResultsRes?.data ?? []).verifiedOpen,
       nearbyCount: (evResultsRes?.data ?? []).filter(
         (r) => r.work_mode === "offline" || r.work_mode === "hybrid"
       ).length,

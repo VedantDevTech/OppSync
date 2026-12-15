@@ -400,6 +400,7 @@ export async function runAutonomousHackathonDiscovery(
       verificationStatus: verification.status,
       registrationStatus: verification.registrationStatus,
       deadlineDate,
+      eligibilityStatus: eligibility.status,
     });
 
     const fp = computeContentFingerprint(

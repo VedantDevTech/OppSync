@@ -4,6 +4,7 @@ import {
   SUGGESTED_FLAGSHIP_COMPETITIONS,
   SUGGESTED_HACKATHON_PLATFORMS,
 } from "@/lib/constants/hackathons";
+import { computeDiscoveryResultCounts } from "@/services/discovery/unified-pipeline.service";
 import { analyzeDeadline } from "@/lib/utils/deadlines";
 import { sanitizeExternalUrl } from "@/lib/utils/dedupe";
 import { syncOpportunityToCalendar } from "@/services/calendar.service";
@@ -313,6 +314,8 @@ export async function getHackathonWorkspaceBundle(
 
   const todayIso = new Date().toISOString().slice(0, 10);
 
+  const unifiedCounts = computeDiscoveryResultCounts(results);
+
   return {
     metrics: {
       newlyDiscovered: results.filter(
@@ -320,9 +323,8 @@ export async function getHackathonWorkspaceBundle(
           r.change_classification === "newly_discovered" ||
           r.change_classification === "newly_posted"
       ).length,
-      verifiedOpen: results.filter((r) => r.publication_gate === "verified_open")
-        .length,
-      eligible: results.filter((r) => r.eligibility_status === "eligible").length,
+      verifiedOpen: unifiedCounts.verifiedOpen,
+      eligible: unifiedCounts.confirmedEligibleOpen,
       corporateCount,
       universityCount,
       nearbyCount,

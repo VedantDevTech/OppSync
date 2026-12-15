@@ -10,10 +10,9 @@ import { HACKATHON_RELEVANCE_WEIGHTS } from "@/lib/constants/hackathons";
 import { RELEVANCE_SCORING_WEIGHTS } from "@/lib/constants/internships";
 import { extractOpportunitiesFromTextOrUrl } from "@/services/ai/extraction.service";
 import {
-  evaluateEligibilityAgainstProfile,
-  evaluateSkillMatch,
-} from "@/services/ai/personalization.service";
-import { verifyExtractedOpportunity } from "@/services/ai/verification.service";
+  determineUnifiedPublicationGate,
+  evaluateUnifiedCandidateDecision,
+} from "@/services/discovery/unified-pipeline.service";
 import { syncOpportunityToCalendar } from "@/services/calendar.service";
 import {
   isEventCandidateTitle,
@@ -75,29 +74,10 @@ export function determinePublicationGate(params: {
   verificationStatus: DiscoveryResultRecord["verification_status"];
   registrationStatus: DiscoveryResultRecord["registration_status"];
   deadlineDate: string | null;
+  eligibilityStatus?: EligibilityStatus | string | null;
+  needsReview?: boolean;
 }): PublicationGate {
-  if (params.verificationStatus === "suspicious") return "suspicious";
-  if (
-    params.registrationStatus === "closed" ||
-    params.registrationStatus === "cancelled" ||
-    (params.deadlineDate &&
-      params.deadlineDate < new Date().toISOString().slice(0, 10))
-  ) {
-    return "closed";
-  }
-  if (
-    params.verificationStatus === "upcoming_announcement" ||
-    params.registrationStatus === "upcoming"
-  ) {
-    return "upcoming";
-  }
-  if (
-    params.verificationStatus === "officially_verified" &&
-    params.registrationStatus === "open"
-  ) {
-    return "verified_open";
-  }
-  return "review_queue";
+  return determineUnifiedPublicationGate(params);
 }
 
 /**
@@ -1051,21 +1031,26 @@ export async function runCareerSourceScan(
     let reviewCount = 0;
 
     for (const c of candidates) {
+      let prefNeedsReview = false;
       if (!isEventDomain && !isHackathonDomain) {
         const check = filterExtractedCandidateByPreferences(c, scanSearchContext);
         if (!check.accepted) continue;
+        prefNeedsReview = Boolean(check.needsReview);
       }
       const listingUrl = c.sourceUrls[0] ?? c.officialWebsite ?? c.applicationUrl ?? source.canonical_url;
-      const verification = await verifyExtractedOpportunity({
+      const unified = await evaluateUnifiedCandidateDecision({
         supabase,
         userId,
+        domain: isEventDomain ? "event" : isHackathonDomain ? "hackathon" : "internship",
         candidate: c,
+        profile,
+        career,
         submittedUrl: listingUrl,
         enableGroundingSearch: false,
       });
-
-      const eligibility = evaluateEligibilityAgainstProfile(c, profile, career);
-      const skillMatch = evaluateSkillMatch(c, career);
+      const verification = unified.verification;
+      const eligibility = unified.eligibility;
+      const skillMatch = unified.skillMatch;
       const relevance = isEventDomain
         ? computeExplainableEventRelevance({
             title: c.title ?? "Tech Event",
@@ -1116,10 +1101,9 @@ export async function runCareerSourceScan(
         verificationStatus: verification.status,
         registrationStatus: verification.registrationStatus,
         deadlineDate,
+        eligibilityStatus: eligibility.status,
+        needsReview: prefNeedsReview,
       });
-
-      if (gate === "verified_open") verifiedCount += 1;
-      if (gate === "review_queue") reviewCount += 1;
 
       const fp = computeContentFingerprint(
         JSON.stringify({
@@ -1149,10 +1133,7 @@ export async function runCareerSourceScan(
           : "updated"
         : "unchanged";
 
-      if (!existingResult) newCount += 1;
-      else if (changeClass !== "unchanged") updatedCount += 1;
-
-      const { data: savedRes } = await supabase
+      const { data: savedRes, error: saveError } = await supabase
         .from("discovery_results")
         .upsert(
           {
@@ -1160,11 +1141,7 @@ export async function runCareerSourceScan(
             domain_type: source.domain_type,
             source_id: source.id,
             canonical_url: listingUrl,
-            application_url:
-              verification.verifiedApplicationUrl ??
-              (verification.status === "officially_verified"
-                ? listingUrl
-                : c.applicationUrl ?? listingUrl),
+            application_url: unified.persistedApplicationUrl ?? listingUrl,
             title: c.title ?? "Internship Listing",
             company_name: c.organization ?? source.organization_name,
             role_category: c.subcategory,
@@ -1196,6 +1173,15 @@ export async function runCareerSourceScan(
         )
         .select("id")
         .single();
+
+      if (saveError || !savedRes) {
+        continue;
+      }
+
+      if (!existingResult) newCount += 1;
+      else if (changeClass !== "unchanged") updatedCount += 1;
+      if (gate === "verified_open") verifiedCount += 1;
+      else if (gate === "review_queue") reviewCount += 1;
 
       if (savedRes && existingResult && changeClass !== "unchanged") {
         if (existingResult.deadline_date !== deadlineDate) {

@@ -29,7 +29,6 @@ import {
   classifySourceUrlType,
   hasSuspiciousUrlSignals,
   verifyExtractedOpportunity,
-  verifyListingAvailabilityFromHtml,
 } from "@/services/ai/verification.service";
 import {
   computeNextScheduledScanAt,
@@ -409,7 +408,7 @@ export async function persistCrossVerifiedSocialCandidate(params: {
 
   const isSocialOnlyUrl = !primaryUrl || SOCIAL_ONLY_HOSTS.has(host);
 
-  // If outbound non-social official candidate URL exists, verify reachability cleanly
+  // Do NOT synthesize plain text as HTML proof of open status; only verify real HTML when fetched directly
   if (!isSocialOnlyUrl && primaryUrl && verification.status !== "officially_verified" && !feeAndRisk.isSuspicious) {
     try {
       const ext = await executeRoutedPageExtraction({
@@ -424,31 +423,15 @@ export async function persistCrossVerifiedSocialCandidate(params: {
           params.candidate.organization ?? null
         );
         if (finalHostType === "official") {
-          const reqIdTag = params.candidate.tags?.find((t) => t.startsWith("req:"))?.slice(4) ?? null;
-          const check = verifyListingAvailabilityFromHtml({
-            title: params.candidate.title ?? "",
-            targetUrl: primaryUrl,
-            finalUrl: ext.data.finalUrl,
-            statusCode: 200,
-            html: `<html><title>${ext.data.title ?? ""}</title><body>${ext.data.contentText}</body></html>`,
-            requisitionId: reqIdTag,
+          verification.evidence.push({
+            field: "officialCrossVerification",
+            value: ext.data.finalUrl,
+            sourceUrl: ext.data.finalUrl,
+            sourceType: "official",
+            evidenceExcerpt: `Official host reachable via ${ext.providerUsed}; HTML apply-control verification pending.`,
+            retrievedAt: nowIso,
+            verificationStatus: "partially_verified",
           });
-          if (check.registrationStatus === "closed") {
-            verification.registrationStatus = "closed";
-            verification.status = check.isVerifiedListing ? "officially_verified" : "partially_verified";
-          } else if (check.isVerifiedListing && check.isOpen) {
-            verification.status = "officially_verified";
-            verification.registrationStatus = "open";
-            verification.evidence.push({
-              field: "officialCrossVerification",
-              value: ext.data.finalUrl,
-              sourceUrl: ext.data.finalUrl,
-              sourceType: "official",
-              evidenceExcerpt: `${check.reason} (via ${ext.providerUsed})`,
-              retrievedAt: nowIso,
-              verificationStatus: "verified",
-            });
-          }
         }
       }
     } catch {
@@ -473,10 +456,19 @@ export async function persistCrossVerifiedSocialCandidate(params: {
     (d) => d.kind === "registration_open"
   );
 
+  const eligibility = evaluateEligibilityAgainstProfile(
+    params.candidate,
+    params.profile,
+    params.career
+  );
+
+  const skillMatch = evaluateSkillMatch(params.candidate, params.career);
+
   let gate = determinePublicationGate({
     verificationStatus: verification.status,
     registrationStatus: verification.registrationStatus,
     deadlineDate: deadlineItem?.date ?? null,
+    eligibilityStatus: eligibility.status,
   });
 
   if (feeAndRisk.isSuspicious) {
@@ -487,14 +479,6 @@ export async function persistCrossVerifiedSocialCandidate(params: {
     // Keep mandatory-paid offerings out of default free verified feed
     gate = "review_queue";
   }
-
-  const eligibility = evaluateEligibilityAgainstProfile(
-    params.candidate,
-    params.profile,
-    params.career
-  );
-
-  const skillMatch = evaluateSkillMatch(params.candidate, params.career);
 
   const domainFocus = inferDomainFocusFromCandidate(
     params.candidate,
@@ -606,8 +590,10 @@ export async function persistCrossVerifiedSocialCandidate(params: {
         source_id: params.sourceId ?? null,
         canonical_url: canonicalUrl,
         application_url:
-          sanitizeExternalUrl(params.candidate.applicationUrl) ??
-          (isSocialOnlyUrl ? null : primaryUrl),
+          verification.verifiedApplicationUrl ??
+          (verification.status === "officially_verified" && !isSocialOnlyUrl
+            ? primaryUrl
+            : null),
         title: safeTitle,
         company_name: safeOrg,
         role_category: params.candidate.category,

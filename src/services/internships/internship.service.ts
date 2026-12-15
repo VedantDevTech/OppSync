@@ -9,6 +9,7 @@ import { ensureUserCategories } from "@/services/category-tag.service";
 import { createOpportunity } from "@/services/opportunity.service";
 import { createReminder } from "@/services/reminder.service";
 import { createTask } from "@/services/task.service";
+import { computeDiscoveryResultCounts } from "@/services/discovery/unified-pipeline.service";
 import type { ExtractedOpportunityCandidate } from "@/types/ai";
 import type {
   ApplicationReferralRecord,
@@ -197,20 +198,18 @@ export async function getInternshipWorkspaceBundle(
     .toISOString()
     .slice(0, 10);
 
+  const unifiedCounts = computeDiscoveryResultCounts(results);
+
   const metrics = {
     newlyDiscovered: results.filter(
       (r) =>
         r.change_classification === "newly_discovered" ||
         r.change_classification === "newly_posted"
     ).length,
-    verifiedOpen: results.filter((r) => r.publication_gate === "verified_open")
-      .length,
-    eligible: results.filter((r) => r.eligibility_status === "eligible").length,
-    potentiallyEligible: results.filter(
-      (r) => r.eligibility_status === "potentially_eligible"
-    ).length,
-    needsReview: results.filter((r) => r.publication_gate === "review_queue")
-      .length,
+    verifiedOpen: unifiedCounts.verifiedOpen,
+    eligible: unifiedCounts.confirmedEligibleOpen,
+    potentiallyEligible: unifiedCounts.potentiallyEligible,
+    needsReview: unifiedCounts.needsReview,
     closingSoon: results.filter(
       (r) =>
         Boolean(r.deadline_date) &&

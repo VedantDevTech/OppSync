@@ -405,6 +405,7 @@ export async function runAutonomousEventDiscovery(
       verificationStatus: verification.status,
       registrationStatus: verification.registrationStatus,
       deadlineDate,
+      eligibilityStatus: eligibility.status,
     });
 
     const summaryLower = `${cand.shortDescription ?? ""} ${cand.detailedBrief?.applicationProcessSummary ?? ""}`.toLowerCase();
