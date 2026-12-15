@@ -27,6 +27,7 @@ export function determineUnifiedPublicationGate(params: {
   deadlineDate: string | null;
   eligibilityStatus?: EligibilityStatus | string | null;
   needsReview?: boolean;
+  prefRejected?: boolean;
 }): PublicationGate {
   if (params.verificationStatus === "suspicious") return "suspicious";
   if (
@@ -46,8 +47,9 @@ export function determineUnifiedPublicationGate(params: {
   if (
     params.verificationStatus === "officially_verified" &&
     params.registrationStatus === "open" &&
-    (!params.eligibilityStatus || params.eligibilityStatus === "eligible") &&
-    !params.needsReview
+    params.eligibilityStatus === "eligible" &&
+    !params.needsReview &&
+    !params.prefRejected
   ) {
     return "verified_open";
   }
@@ -120,6 +122,7 @@ export async function evaluateUnifiedCandidateDecision(params: {
     deadlineDate,
     eligibilityStatus: eligibility.status,
     needsReview: prefCheck?.needsReview,
+    prefRejected: prefCheck ? !prefCheck.accepted : false,
   });
 
   const persistedApplicationUrl =
@@ -144,18 +147,23 @@ export function extractCorroboratedTrustFromSources(
     organization_name?: string | null;
     status?: string | null;
     source_type?: string | null;
-  }>
+  }>,
+  targetOrganization?: string | null
 ): { corroboratedDomains: string[]; corroboratedAtsTenants: string[] } {
   const domains = new Set<string>();
   const tenants = new Set<string>();
+  const normTargetOrg = (targetOrganization ?? "").trim().toLowerCase();
 
   for (const s of sources) {
     if (!s.canonical_url) continue;
-    if (s.status !== "healthy" && s.status !== "active") continue;
+    if (s.status !== "healthy") continue;
+    if (normTargetOrg && s.organization_name && s.organization_name.trim().toLowerCase() !== normTargetOrg) {
+      continue;
+    }
     const isExplicitOfficial =
       classifySourceUrlType(s.canonical_url, s.organization_name ?? null) ===
       "official";
-    if (!isExplicitOfficial && s.source_type !== "official_verified") continue;
+    if (!isExplicitOfficial || s.source_type !== "official_verified") continue;
 
     try {
       const u = new URL(s.canonical_url);

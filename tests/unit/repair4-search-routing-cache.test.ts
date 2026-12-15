@@ -104,9 +104,10 @@ describe("Repair 4 — Intent-Aware Search, Provider Routing & Cache", () => {
       sourceUrls: ["https://careers.teradata.com/jobs/220667/cao-innovation-and-automation-intern"],
       data: [
         {
-          title: "CAO Innovation and Automation Intern",
+          title: "CAO Data Analytics and Automation Intern",
           url: "https://careers.teradata.com/jobs/220667/cao-innovation-and-automation-intern",
-          snippet: "Summer intern Pune",
+          snippet: "Summer intern Pune, India",
+          sourceDomain: "careers.teradata.com",
           provider: "tavily",
           publishedDate: null,
           score: 0.9,

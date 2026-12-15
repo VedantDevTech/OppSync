@@ -76,6 +76,7 @@ export function determinePublicationGate(params: {
   deadlineDate: string | null;
   eligibilityStatus?: EligibilityStatus | string | null;
   needsReview?: boolean;
+  prefRejected?: boolean;
 }): PublicationGate {
   return determineUnifiedPublicationGate(params);
 }
@@ -1031,11 +1032,9 @@ export async function runCareerSourceScan(
     let reviewCount = 0;
 
     for (const c of candidates) {
-      let prefNeedsReview = false;
       if (!isEventDomain && !isHackathonDomain) {
         const check = filterExtractedCandidateByPreferences(c, scanSearchContext);
         if (!check.accepted) continue;
-        prefNeedsReview = Boolean(check.needsReview);
       }
       const listingUrl = c.sourceUrls[0] ?? c.officialWebsite ?? c.applicationUrl ?? source.canonical_url;
       const unified = await evaluateUnifiedCandidateDecision({
@@ -1045,6 +1044,7 @@ export async function runCareerSourceScan(
         candidate: c,
         profile,
         career,
+        searchContext: !isEventDomain && !isHackathonDomain ? scanSearchContext : undefined,
         submittedUrl: listingUrl,
         enableGroundingSearch: false,
       });
@@ -1097,13 +1097,7 @@ export async function runCareerSourceScan(
           d.kind === "application_deadline" || d.kind === "submission_deadline"
       );
       const deadlineDate = deadlineItem?.date ?? null;
-      const gate = determinePublicationGate({
-        verificationStatus: verification.status,
-        registrationStatus: verification.registrationStatus,
-        deadlineDate,
-        eligibilityStatus: eligibility.status,
-        needsReview: prefNeedsReview,
-      });
+      const gate = unified.publicationGate;
 
       const fp = computeContentFingerprint(
         JSON.stringify({
@@ -1141,7 +1135,7 @@ export async function runCareerSourceScan(
             domain_type: source.domain_type,
             source_id: source.id,
             canonical_url: listingUrl,
-            application_url: unified.persistedApplicationUrl ?? listingUrl,
+            application_url: unified.persistedApplicationUrl,
             title: c.title ?? "Internship Listing",
             company_name: c.organization ?? source.organization_name,
             role_category: c.subcategory,
@@ -1151,7 +1145,14 @@ export async function runCareerSourceScan(
             work_mode: c.participationMode ?? "unknown",
             duration_text: c.duration,
             stipend_text: c.stipend,
-            is_paid: c.isFree === false ? true : c.stipend ? true : null,
+            is_paid:
+              c.stipend || c.salary
+                ? true
+                : isEventDomain || isHackathonDomain
+                ? c.isFree === false
+                  ? true
+                  : null
+                : null,
             deadline_date: deadlineDate,
             deadline_precision:
               deadlineItem?.precision === "datetime" ? "datetime" : deadlineDate ? "date" : "unknown",

@@ -258,6 +258,7 @@ describe("Phase 6 Publication Gate, Schedule & Explainable Relevance", () => {
         verificationStatus: "officially_verified",
         registrationStatus: "open",
         deadlineDate: "2028-01-01",
+        eligibilityStatus: "eligible",
       })
     ).toBe("verified_open");
 

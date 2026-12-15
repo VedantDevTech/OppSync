@@ -6,15 +6,10 @@ import {
   collectFlagshipOfficialEvidence,
   executeTwoStageDiscovery,
 } from "@/services/discovery/hybrid-discovery.service";
-import {
-  evaluateEligibilityAgainstProfile,
-  evaluateSkillMatch,
-} from "@/services/ai/personalization.service";
-import { verifyExtractedOpportunity } from "@/services/ai/verification.service";
+import { evaluateUnifiedCandidateDecision } from "@/services/discovery/unified-pipeline.service";
 import {
   computeExplainableHackathonRelevance,
   computeNextScheduledScanAt,
-  determinePublicationGate,
 } from "@/services/discovery/source-manager.service";
 import type { CareerProfile, UserProfile } from "@/types/database";
 import type {
@@ -366,21 +361,25 @@ export async function runAutonomousHackathonDiscovery(
       cand.sourceUrls[0] ?? cand.officialWebsite ?? cand.applicationUrl;
     if (!primaryUrl || !cand.title) continue;
 
-    const verification = await verifyExtractedOpportunity({
+    const unified = await evaluateUnifiedCandidateDecision({
       supabase,
       userId,
+      domain: "hackathon",
       candidate: cand,
+      profile,
+      career,
+      searchContext,
       submittedUrl: primaryUrl,
       enableGroundingSearch: false,
     });
-
-    const eligibility = evaluateEligibilityAgainstProfile(cand, profile, career);
-    const skillMatch = evaluateSkillMatch(cand, career);
+    const verification = unified.verification;
+    const eligibility = unified.eligibility;
+    const skillMatch = unified.skillMatch;
     const deadlineItem = cand.importantDates.find(
       (d) =>
         d.kind === "application_deadline" || d.kind === "submission_deadline"
     );
-    const deadlineDate = deadlineItem?.date ?? null;
+    const deadlineDate = unified.deadlineDate;
 
     const relevance = computeExplainableHackathonRelevance({
       title: cand.title,
@@ -396,12 +395,7 @@ export async function runAutonomousHackathonDiscovery(
       flagshipNames,
     });
 
-    const gate = determinePublicationGate({
-      verificationStatus: verification.status,
-      registrationStatus: verification.registrationStatus,
-      deadlineDate,
-      eligibilityStatus: eligibility.status,
-    });
+    const gate = unified.publicationGate;
 
     const fp = computeContentFingerprint(
       JSON.stringify({
@@ -428,11 +422,7 @@ export async function runAutonomousHackathonDiscovery(
           domain_type: "hackathon",
           agent_id: agent?.id ?? null,
           canonical_url: primaryUrl,
-          application_url:
-            verification.verifiedApplicationUrl ??
-            (verification.status === "officially_verified"
-              ? primaryUrl
-              : cand.applicationUrl ?? primaryUrl),
+          application_url: unified.persistedApplicationUrl,
           title: cand.title,
           company_name: cand.organization ?? "Organizer",
           role_category: cand.subcategory ?? cand.category ?? "Hackathon",

@@ -4,6 +4,7 @@ import {
   SUGGESTED_EVENT_PLATFORMS,
   SUGGESTED_FLAGSHIP_EVENTS,
 } from "@/lib/constants/events";
+import { computeDiscoveryResultCounts } from "@/services/discovery/unified-pipeline.service";
 import { analyzeDeadline } from "@/lib/utils/deadlines";
 import { sanitizeExternalUrl } from "@/lib/utils/dedupe";
 import { syncOpportunityToCalendar } from "@/services/calendar.service";
@@ -328,8 +329,7 @@ export async function getEventWorkspaceBundle(
           r.change_classification === "newly_discovered" ||
           r.change_classification === "newly_posted"
       ).length,
-      verifiedOpen: results.filter((r) => r.publication_gate === "verified_open")
-        .length,
+      verifiedOpen: computeDiscoveryResultCounts(results).verifiedOpen,
       nearbyCount,
       freeCount: results.filter((r) => r.is_paid === false).length,
       corporateCount,

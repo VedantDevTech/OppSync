@@ -303,6 +303,7 @@ export async function persistCrossVerifiedSocialCandidate(params: {
     return null;
   }
 
+  let prefNeedsReview = false;
   if (params.searchContext) {
     const inferred = inferDomainFocusFromCandidate(params.candidate, params.domainHint);
     const domainForFilter: "internship" | "hackathon" | "event" =
@@ -315,6 +316,7 @@ export async function persistCrossVerifiedSocialCandidate(params: {
     if (!prefCheck.accepted) {
       return null;
     }
+    prefNeedsReview = Boolean(prefCheck.needsReview);
   }
 
   // If social post lacks an external official application link, run a bounded official-link lookup
@@ -469,6 +471,7 @@ export async function persistCrossVerifiedSocialCandidate(params: {
     registrationStatus: verification.registrationStatus,
     deadlineDate: deadlineItem?.date ?? null,
     eligibilityStatus: eligibility.status,
+    needsReview: prefNeedsReview,
   });
 
   if (feeAndRisk.isSuspicious) {
@@ -1948,7 +1951,7 @@ export async function promoteSocialResultToOpportunity(
       organization: item.company_name,
       short_description: item.short_summary,
       official_website_url: officialSite,
-      application_url: item.application_url ?? item.canonical_url,
+      application_url: item.application_url ?? null,
       source_url: item.social_post_url ?? item.canonical_url,
       discovery_source: item.social_platform
         ? `${item.social_platform.toUpperCase()} Social Signal`
@@ -2171,6 +2174,7 @@ export async function getSocialDiscoveryBundle(
       verifiedFromSocial: results.filter(
         (r) =>
           (r.publication_gate === "verified_open" || r.publication_gate === "upcoming") &&
+          r.eligibility_status !== "not_eligible" &&
           r.fee_classification !== "mandatory_paid"
       ).length,
       needsOfficialVerification: results.filter(

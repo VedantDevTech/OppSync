@@ -30,6 +30,7 @@ describe("R1 — Publication Gate & Official Verification Regressions", () => {
         verificationStatus: "officially_verified",
         registrationStatus: "open",
         deadlineDate: "2027-06-01",
+        eligibilityStatus: "eligible",
       })
     ).toBe("verified_open");
   });

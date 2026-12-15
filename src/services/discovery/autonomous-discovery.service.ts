@@ -398,7 +398,7 @@ export async function runAutonomousInternshipDiscovery(
           domain_type: "internship",
           agent_id: agent?.id ?? null,
           canonical_url: primaryUrl,
-          application_url: unified.persistedApplicationUrl ?? primaryUrl,
+          application_url: unified.persistedApplicationUrl,
           title: cand.title,
           company_name: cand.organization ?? "Organization",
           role_category: cand.subcategory ?? cand.category,

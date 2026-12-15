@@ -115,6 +115,7 @@ export interface TwoStageDiscoveryOutput {
     officialResolutionFailureCount?: number;
     extractionSuccessCount?: number;
     extractionFailureCount?: number;
+    failedBatches?: number;
     deferredLeads?: Array<{ url: string; reason: string }>;
     durationMs?: number;
     limitingReason?: string | null;
@@ -798,6 +799,7 @@ List ONLY genuine opportunity titles and exact official website/application URLs
     batches.push(stage2Content);
   }
 
+  let failedBatches = 0;
   let lastAiError: { errorMessage?: string | null; httpStatus?: number | null; retryable: boolean } | null = null;
   for (const batchContent of batches.slice(0, 3)) {
     const extractionPrompt = buildOpportunityExtractionPrompt({
@@ -823,6 +825,7 @@ List ONLY genuine opportunity titles and exact official website/application URLs
       providersTried.push(routedAi.provider);
       aiCandidates.push(...routedAi.data.opportunities);
     } else {
+      failedBatches += 1;
       lastAiError = routedAi;
     }
   }
@@ -834,6 +837,8 @@ List ONLY genuine opportunity titles and exact official website/application URLs
       lastAiError.httpStatus && lastAiError.httpStatus >= 400 ? lastAiError.httpStatus : 503,
       lastAiError.retryable
     );
+  } else if (failedBatches > 0 && aiCandidates.length > 0 && !limitationNote) {
+    limitationNote = `${failedBatches} Stage 2 extraction batch(es) failed (${lastAiError?.errorMessage ?? "provider error"}); partial extracted candidates retained.`;
   } else if (aiCandidates.length === 0 && lastAiError && directCandidates.length > 0) {
     limitationNote = `Direct official sources returned ${directCandidates.length} listings; AI enrichment skipped (${lastAiError.errorMessage ?? "AI provider temporarily unavailable"}).`;
   }
@@ -906,6 +911,7 @@ List ONLY genuine opportunity titles and exact official website/application URLs
       officialResolutionFailureCount,
       extractionSuccessCount,
       extractionFailureCount,
+      failedBatches,
       deferredLeads: deferredLeads.slice(0, 10),
       durationMs: Date.now() - startedAt,
       limitingReason: finalNote,

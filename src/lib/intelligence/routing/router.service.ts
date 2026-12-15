@@ -168,7 +168,6 @@ export function evaluateSearchResultQuality(
       const isOfficial = isOfficialOrAtsHost(host, path);
       const textLower = `${item.title} ${item.snippet}`.toLowerCase();
       const isQueryRelevant =
-        isOfficial ||
         queryTokens.length === 0 ||
         queryTokens.some((tok) => textLower.includes(tok));
       if (!isQueryRelevant) continue;
